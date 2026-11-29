@@ -44,7 +44,44 @@ fn connect(udid: &str, port: u16) -> R<Box<dyn Stream>> {
         s.set_read_timeout(Some(Duration::from_secs(60))).ok();
         return Ok(Box::new(s));
     }
-    Ok(Box::new(mux_connect(udid, port)?))
+    match mux_connect(udid, port) {
+        Ok(s) => Ok(Box::new(s)),
+        // Not on USB: an iPhone paired for wireless use is still reachable through the CoreDevice tunnel macOS keeps open
+        // to it (devicectl's tunnelIPAddress), on any port the phone listens on.
+        Err(usb) => {
+            let ip = tunnel_ip(udid).ok_or(usb)?;
+            let s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::new(ip, port), Duration::from_secs(5))
+                .map_err(|e| format!("{udid} over Wi-Fi ([{ip}]:{port}): {e}"))?;
+            s.set_read_timeout(Some(Duration::from_secs(60))).ok();
+            Ok(Box::new(s))
+        }
+    }
+}
+
+static TUNNELS: Mutex<Option<HashMap<String, std::net::IpAddr>>> = Mutex::new(None);
+/// The CoreDevice tunnel address of a wirelessly connected iPhone, cached (devicectl takes about a second).
+fn tunnel_ip(udid: &str) -> Option<std::net::IpAddr> {
+    if let Some(ip) = TUNNELS.lock().unwrap().get_or_insert_with(HashMap::new).get(udid) { return Some(*ip); }
+    devicectl_list();
+    TUNNELS.lock().unwrap().get_or_insert_with(HashMap::new).get(udid).copied()
+}
+
+/// `devicectl list devices` as JSON; also refreshes the tunnel cache.
+fn devicectl_list() -> Value {
+    let tmp = std::env::temp_dir().join(format!("mobius-devicectl-{}.json", std::process::id()));
+    let ok = Command::new("xcrun").args(["devicectl", "list", "devices", "--json-output", tmp.to_str().unwrap()])
+        .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let v: Value = if ok { std::fs::read(&tmp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) } else { Value::Null };
+    let _ = std::fs::remove_file(&tmp);
+    let mut t = TUNNELS.lock().unwrap();
+    let map = t.get_or_insert_with(HashMap::new);
+    for d in v["result"]["devices"].as_array().into_iter().flatten() {
+        let c = &d["connectionProperties"];
+        if let (Some(udid), Some(ip), Some("connected")) = (d["hardwareProperties"]["udid"].as_str(), c["tunnelIPAddress"].as_str().and_then(|i| i.parse().ok()), c["tunnelState"].as_str()) {
+            map.insert(udid.to_string(), ip);
+        }
+    }
+    v
 }
 
 /// iOS device ids: "00008140-000964E93610401C" (newer) or 40 hex chars (older).
@@ -369,11 +406,7 @@ fn foreground(udid: &str) -> Option<String> {
 // ---------- ops ----------
 
 pub fn devices() -> Vec<Value> {
-    let tmp = std::env::temp_dir().join(format!("mobius-devicectl-{}.json", std::process::id()));
-    let ok = Command::new("xcrun").args(["devicectl", "list", "devices", "--json-output", tmp.to_str().unwrap()])
-        .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    let v: Value = if ok { std::fs::read(&tmp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) } else { Value::Null };
-    let _ = std::fs::remove_file(&tmp);
+    let v = devicectl_list();
     let mut out = vec![];
     // Booted simulators (WebDriverAgent runs on the Mac's localhost for them).
     if let Ok(o) = Command::new("xcrun").args(["simctl", "list", "devices", "booted", "-j"]).output() {
@@ -391,11 +424,11 @@ pub fn devices() -> Vec<Value> {
         let hw = &d["hardwareProperties"];
         if hw["platform"].as_str() != Some("iOS") { continue; }
         let Some(udid) = hw["udid"].as_str() else { continue };
-        let usb = mux_device_id(udid).is_ok();
+        let reachable = mux_device_id(udid).is_ok() || d["connectionProperties"]["tunnelState"].as_str() == Some("connected");
         out.push(json!({
             "id": udid, "platform": "ios", "type": if hw["reality"].as_str() == Some("virtual") { "simulator" } else { "real" },
             "name": d["deviceProperties"]["name"].as_str().unwrap_or("iPhone").trim(), "model": hw["productType"].as_str().unwrap_or(""),
-            "version": d["deviceProperties"]["osVersionNumber"].as_str().unwrap_or(""), "state": if usb { "online" } else { "offline" },
+            "version": d["deviceProperties"]["osVersionNumber"].as_str().unwrap_or(""), "state": if reachable { "online" } else { "offline" },
         }));
     }
     out
@@ -680,14 +713,29 @@ pub fn handle(op: &str, udid: &str, req: &Value, max_jpeg: impl Fn(&[u8], u32) -
             Ok(json!({ "saved": output, "bytes": std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0), "seconds": (now_ms().saturating_sub(meta["started"].as_u64().unwrap_or(0))) / 1000 }))
         }
         "location" => act(udid, "POST", "/wda/simulatedLocation", json!({ "latitude": req["lat"].as_f64().ok_or("missing `lat`")?, "longitude": req["lon"].as_f64().ok_or("missing `lon`")? })).map(|_| json!({})),
-        "clipboard" => match req["set"].as_str() {
-            Some(t) => act(udid, "POST", "/wda/setPasteboard", json!({ "content": base64::engine::general_purpose::STANDARD.encode(t), "contentType": "plaintext" })).map(|_| json!({})),
-            None => {
-                let r = act(udid, "POST", "/wda/getPasteboard", json!({ "contentType": "plaintext" }))?;
-                let raw = base64::engine::general_purpose::STANDARD.decode(r["value"].as_str().unwrap_or("")).unwrap_or_default();
-                Ok(json!({ "text": String::from_utf8_lossy(&raw) }))
+        "clipboard" => {
+            // iOS only lets the frontmost app use the pasteboard: from the background, writes fail silently (PBErrorDomain 10)
+            // and reads come back empty. Bring the runner forward for the call, then put the user's app back.
+            let prev = if is_sim(udid) { None } else { foreground(udid) };
+            if prev.is_some() { act(udid, "POST", "/wda/apps/activate", json!({ "bundleId": runner_bundle() }))?; }
+            let r = match req["set"].as_str() {
+                Some(t) => act(udid, "POST", "/wda/setPasteboard", json!({ "content": base64::engine::general_purpose::STANDARD.encode(t), "contentType": "plaintext" })).map(|_| json!({})),
+                None => act(udid, "POST", "/wda/getPasteboard", json!({ "contentType": "plaintext" })).map(|r| {
+                    let raw = base64::engine::general_purpose::STANDARD.decode(r["value"].as_str().unwrap_or("")).unwrap_or_default();
+                    json!({ "text": String::from_utf8_lossy(&raw) })
+                }),
+            };
+            let had = prev.is_some();
+            if let Some(p) = prev.filter(|p| *p != runner_bundle() && p != "com.apple.springboard") {
+                let _ = act(udid, "POST", "/wda/apps/activate", json!({ "bundleId": &p }));
+                // activeAppInfo lags the switch by a moment; return once it agrees, so the next call sees the user's app.
+                let until = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < until && foreground(udid).as_deref() != Some(p.as_str()) { std::thread::sleep(Duration::from_millis(100)); }
+            } else if had {
+                let _ = act(udid, "POST", "/wda/pressButton", json!({ "name": "home" }));
             }
-        },
+            r
+        }
         _ => Err(format!("unknown op `{op}`")),
     }
 }

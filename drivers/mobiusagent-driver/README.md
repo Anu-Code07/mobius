@@ -1,6 +1,6 @@
 # mobiusagent-driver
 
-The Mobius device driver: one Rust binary that drives **Android** (emulators and phones, over adb plus a 15 KB on-device helper), **real iPhones** (WebDriverAgent over USB) and **iOS simulators**. Mobius uses it under its safety layer. You can also run it on its own as a CLI or as a JSON-lines server.
+The Mobius device driver: one Rust binary that drives **Android** (emulators and phones, over adb plus a 15 KB on-device helper), **real iPhones** (WebDriverAgent over USB or Wi-Fi) and **iOS simulators**. Mobius uses it under its safety layer. You can also run it on its own as a CLI or as a JSON-lines server.
 
 ```sh
 cargo build --release
@@ -25,7 +25,7 @@ mobiusagent-driver perf_report --app com.example --seconds 60 --output perf.html
 
 **Platform notes:**
 - iOS has no system-settings, font-scale or flow-recording interface, so those commands are Android-only. Biometrics and push notifications need an emulator or simulator.
-- Clipboard read on a real iPhone, and WebView inspection on iOS, are not supported yet.
+- WebView inspection on iOS is not supported yet.
 
 ## Speed
 

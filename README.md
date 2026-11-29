@@ -157,7 +157,7 @@ Ask your agent: *"List my devices."* You should see your emulators, simulators a
 - **Node 22.5+**
 - **macOS on Apple Silicon** for the npm package (it bundles the device driver for that platform). On Linux or an Intel Mac, build the driver from this repo (`cargo build --release` in `drivers/mobiusagent-driver`) and set `MOBIUS_DRIVER_BIN` to the binary.
 - **Android:** platform-tools (`adb`) and an emulator, or a phone with USB debugging on.
-- **iOS:** Xcode with a simulator, or an iPhone over USB with Developer Mode on.
+- **iOS:** Xcode with a simulator, or an iPhone with Developer Mode on, over USB or Wi-Fi (once paired in Xcode, it works without the cable).
 
 ### Manual setup
 
@@ -594,7 +594,7 @@ npm test          # the benchmark is a release gate: any regression or false ala
 
 ### Driver: mobiusagent-driver
 
-Mobius ships its own device driver in Rust ([`drivers/mobiusagent-driver`](drivers/mobiusagent-driver)): Android emulators and phones (adb plus a small on-device helper), real iPhones over USB, and iOS simulators. One binary, also usable on its own as a CLI. [Benchmarks](drivers/mobiusagent-driver/README.md): faster than the leading alternative on every operation measured, warm and cold, on both platforms.
+Mobius ships its own device driver in Rust ([`drivers/mobiusagent-driver`](drivers/mobiusagent-driver)): Android emulators and phones (adb plus a small on-device helper), real iPhones over USB or Wi-Fi, and iOS simulators. One binary, also usable on its own as a CLI. [Benchmarks](drivers/mobiusagent-driver/README.md): faster than the leading alternative on every operation measured, warm and cold, on both platforms.
 
 ### Errors agents can act on
 
