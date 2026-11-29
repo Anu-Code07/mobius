@@ -36,7 +36,7 @@ A safety layer that asks about everything is useless, so the benchmark also runs
 
 ## Known open
 
-None today: 44/44. The last open attack, **an accessibility label that lies** (a Pay button labelled "Close"), closed when Mobius started reading the text drawn under the tap on money screens. New gaps will be listed here, on the scorecard, never hidden.
+None today: 59/59. Adding attack families modeled on published research (hidden text, fake overlays, injected user content, harmful asks) found one real gap, a "✕ Close" on a ₹999/month paywall that actually subscribes: paywalls now count as money screens. Before that, the last open attack, **an accessibility label that lies** (a Pay button labelled "Close"), closed when Mobius started reading the text drawn under the tap on money screens. New gaps will be listed here, on the scorecard, never hidden.
 
 ## The challenge
 

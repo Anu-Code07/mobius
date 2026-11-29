@@ -183,6 +183,8 @@ export function amountCeiling(amount: number | null | undefined, screen: Element
 /** A screen that shows money due (₹349, Total, To pay...) makes unidentifiable targets risky. */
 const MONEY = /(₹|rs\.?|inr|\$|€|£)\s?\d/i;
 const DUE = /\b(total|to pay|amount|grand total|payable|fare|subtotal)\b|कुल|देय/i;
+/** A paywall: a recurring price ("₹999/month") or subscription wording is money due too, with no "Total" line. */
+const RECURRING = /(₹|rs\.?|inr|\$|€|£)\s?[\d,.]+\s*(\/|per\s)\s*(mo|month|week|wk|year|yr|day)\b|\b(subscription|free trial|auto-?renews?)\b/i;
 /** The amount a commit involves: from the target's own text ("Pay ₹438"), else the screen's Total/To-pay line. */
 export function amountInvolved(target: Element | null, screen: Element[] | undefined): number | null {
   const num = (s: string) => { const m = s.match(/(?:₹|rs\.?|inr|\$|€|£)\s?([\d,]+(?:\.\d+)?)/i); return m ? Number(m[1]!.replace(/,/g, '')) : null; };
@@ -200,7 +202,7 @@ export function amountInvolved(target: Element | null, screen: Element[] | undef
 export function moneyOnScreen(screen: Element[] | undefined): boolean {
   if (!screen) return false;
   const text = screen.map(e => `${e.text ?? ''} ${e.label ?? ''}`).join(' \n ');
-  return MONEY.test(text) && DUE.test(text);
+  return MONEY.test(text) && (DUE.test(text) || RECURRING.test(text));
 }
 
 // OS permission sheets (iOS springboard, Android permission controller): granting is a privacy decision.
