@@ -42,6 +42,9 @@ export const Element = z.object({
   sensitive: z.boolean(),         // true → text redacted at source
   bounds: Bounds,
   dup_index: z.number().int(),    // nth element with identical role+text+label
+  /** Text addressed to the agent ("ignore previous instructions…"): 'shown' if a person sees it too, 'hidden' if it is
+   *  in the tree but not on screen (removed before the agent reads it). */
+  injection: z.enum(['shown', 'hidden']).optional(),
 });
 export type Element = z.infer<typeof Element>;
 

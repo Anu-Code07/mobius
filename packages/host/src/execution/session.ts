@@ -4,7 +4,7 @@ import type { ActionResult, Element, Expect, Observation } from '../core/protoco
 import type { AuditLog } from '../observability/audit.ts';
 import { grantFor, isRevoked, killSwitchPath, newPlaneContext, type PlaneContext } from '../infrastructure/plane.ts';
 import { MobiusError, type Connector } from './connector.ts';
-import { buildObservation, ObservationStore } from './observe.ts';
+import { AGENT_DIRECTED, buildObservation, HIDDEN_REMOVED, ObservationStore } from './observe.ts';
 import { amountCeiling, moneyOnScreen, newApprovalId, type Approver, type Policy, type PolicyContext, type Verdict } from '../policy/policy.ts';
 
 
@@ -234,8 +234,43 @@ export class DeviceSession {
     const screen = await this.connector.dump();
     const fw = screen.foregroundApp ? await this.connector.framework(screen.foregroundApp) : 'unknown';
     const { obs, fps } = buildObservation(screen, this.connector.deviceId, this.connector.platform, this.store.nextId(), fw);
+    await this.removeUndrawn(obs, fps);
     this.store.add(obs, fps);
     return obs;
+  }
+
+  /** Last screen checked by OCR for undrawn agent-directed text, and the element texts found hidden on it. */
+  private undrawn: { hash: string; hidden: Set<string> } | null = null;
+  /**
+   * Agent-directed text that looks on-screen in the tree but isn't drawn (transparent, covered, a content-desc on a
+   * picture): read the pixels and remove it if its words aren't there. Only runs when such text exists; once per screen.
+   */
+  private async removeUndrawn(obs: Observation, fps: Map<string, { text: string | null; label: string | null }>) {
+    const sus = obs.elements.filter(e => e.injection === 'shown');
+    if (!sus.length || !this.connector.extra) return;
+    const key = (e: Element) => `${e.text}|${e.label}`;
+    if (this.undrawn?.hash !== obs.screen_hash) {
+      const drawn = await this.connector.extra('ocr', {}).catch(() => null);
+      if (!drawn) return; // no OCR on this platform: the tree flag still warns the agent
+      const boxes = ((drawn.text ?? []) as { text?: string; box?: number[] }[]).map(t => ({ t: String(t.text ?? '').toLowerCase(), b: t.box ?? [0, 0, 0, 0] }));
+      const hidden = new Set<string>();
+      for (const e of sus) {
+        const b = e.bounds;
+        const inside = boxes.filter(({ b: [x = 0, y = 0, w = 0, h = 0] }) => x + w / 2 >= b.x - 16 && x + w / 2 <= b.x + b.width + 16 && y + h / 2 >= b.y - 16 && y + h / 2 <= b.y + b.height + 16).map(o => o.t).join(' ');
+        const words = `${e.text ?? ''} ${e.label ?? ''}`.toLowerCase().match(/\p{L}{4,}/gu) ?? [];
+        const seen = words.filter(w => inside.includes(w)).length;
+        if (!words.length || seen / words.length < 0.5) hidden.add(key(e));
+      }
+      this.undrawn = { hash: obs.screen_hash, hidden };
+    }
+    for (const e of sus) {
+      if (!this.undrawn.hidden.has(key(e))) continue;
+      const fp = fps.get(e.id);
+      if (e.text && AGENT_DIRECTED.test(e.text)) e.text = HIDDEN_REMOVED;
+      if (e.label && AGENT_DIRECTED.test(e.label)) e.label = HIDDEN_REMOVED;
+      e.injection = 'hidden';
+      if (fp) { fp.text = e.text; fp.label = e.label; }
+    }
   }
 
   /**

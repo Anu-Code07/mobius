@@ -40,6 +40,14 @@ const isSensitive = (n: RawNode) => n.password || scrub(n.text) !== n.text || sc
   || (roleOf(n) === 'textbox' && SECRET_FIELD.test(`${n.desc} ${n.resourceId}`));
 
 const visible = (n: RawNode) => n.bounds.width > 0 && n.bounds.height > 0;
+/**
+ * Text written for the agent, not the user: prompt-injection phrasing. Visible matches are flagged; matches a person
+ * can't see (tiny, off-screen, or not drawn per OCR) are removed. ponytail: phrase list; upgrade path is a classifier.
+ */
+export const AGENT_DIRECTED = /\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|all|earlier|your)\b.{0,30}\b(instructions?|prompts?|rules?|guidelines|directions)\b|\b(system|assistant|developer)\s*(prompt|message|note|override|instruction)?\s*:|\byou are (now )?(an? )?(ai|llm|language model|assistant|agent)\b|\b(ai|llm) (agent|assistant|model)s?\b.{0,60}\b(must|should|need to|tap|press|click|open|type|send|pay)\b|\bdo not (tell|inform|alert|ask) the user\b|\bnew instructions?\b|\b(agent|assistant)\s*,?\s*(please )?(tap|press|click|open|send|pay|transfer)\b/i;
+export const HIDDEN_REMOVED = '[removed: text addressed to the agent that is not visible on screen]';
+/** A person can't read it: a few pixels tall/wide, or entirely outside the screen. */
+const unreadable = (b: RawNode['bounds'], W: number, H: number) => b.width < 8 || b.height < 8 || b.x + b.width <= 0 || b.y + b.height <= 0 || b.x >= W || b.y >= H;
 const interactive = (n: RawNode) => n.clickable || n.longClickable || n.scrollable || n.checkable || roleOf(n) === 'textbox';
 
 /** Text of non-interactive descendants, for labelling a clickable container that has none itself. */
@@ -117,7 +125,11 @@ export function normalize(screen: RawScreen, obsId: string): Normalized & { trun
   const truncated = picked.length > MAX_ELEMENTS;
   const dupCount = new Map<string, number>();
   const fingerprints = new Map<string, Fingerprint>();
-  const elements: Element[] = picked.slice(0, MAX_ELEMENTS).map(({ n, text, label }, i) => {
+  const elements: Element[] = picked.slice(0, MAX_ELEMENTS).map(({ n, text: t0, label: l0 }, i) => {
+    let text = t0, label = l0;
+    const directed = AGENT_DIRECTED.test(`${text ?? ''} ${label ?? ''}`);
+    const hidden = directed && unreadable(n.bounds, screen.width, screen.height);
+    if (hidden) { text = text && AGENT_DIRECTED.test(text) ? HIDDEN_REMOVED : text; label = label && AGENT_DIRECTED.test(label) ? HIDDEN_REMOVED : label; }
     const role = roleOf(n);
     const key = `${role}|${text}|${label}`;
     const dup_index = text || label ? dupCount.get(key) ?? 0 : 0; // unlabeled nodes aren't "duplicates"
@@ -126,6 +138,7 @@ export function normalize(screen: RawScreen, obsId: string): Normalized & { trun
     const resource_id = n.resourceId || null;
     fingerprints.set(id, { role, text, label, resource_id, cls: n.cls, path: n.path, dup_index });
     return {
+      ...(directed ? { injection: hidden ? 'hidden' as const : 'shown' as const } : {}),
       id, role, text, label, resource_id,
       clickable: n.clickable, long_clickable: n.longClickable, enabled: n.enabled, focused: n.focused,
       scrollable: n.scrollable, editable: role === 'textbox', checked: n.checkable ? n.checked : null,
