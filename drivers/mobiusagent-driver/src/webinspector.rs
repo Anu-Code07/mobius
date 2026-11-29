@@ -49,7 +49,31 @@ fn rsd_lookup(ip: IpAddr, rsd: u16) -> R<u16> {
     })
 }
 
-struct Wir { s: TcpStream, conn: String, partial: Vec<u8> }
+/// One Web Inspector connection to a phone. Kept open and reused (like Safari's inspector): opening a fresh one per call
+/// makes the phone's webinspectord stop answering after a few quick reconnects.
+struct Wir { s: TcpStream, conn: String, partial: Vec<u8>, apps: Option<std::collections::BTreeMap<String, plist::Dictionary>> }
+
+static CONNS: std::sync::Mutex<Option<std::collections::HashMap<IpAddr, Wir>>> = std::sync::Mutex::new(None);
+
+/// Run `f` on this phone's shared connection, opening it if needed; on a broken connection, reopen once and retry.
+fn with_conn<T>(ip: IpAddr, f: impl Fn(&mut Wir) -> R<T>) -> R<T> {
+    let mut g = CONNS.lock().unwrap();
+    let map = g.get_or_insert_with(Default::default);
+    // Right after another process's connection closes, the phone ignores a new one for ~10-20 s: back off and retry.
+    for attempt in 0..4u64 {
+        if !map.contains_key(&ip) { map.insert(ip, Wir::open(ip)?); }
+        let w = map.get_mut(&ip).unwrap();
+        match f(w) {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt < 3 && (e.contains("reset") || e.contains("Broken pipe") || e.contains("no _rpc_reportConnectedApplicationList") || e.contains("UnexpectedEof") || e.contains("failed to fill")) => {
+                map.remove(&ip);
+                std::thread::sleep(Duration::from_secs(2 + 3 * attempt));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err("web inspector: not reachable".into())
+}
 
 impl Wir {
     /// Connect, reusing the inspector's port from last time (it holds for the tunnel's life) and skipping discovery.
@@ -70,8 +94,9 @@ impl Wir {
 
     fn connect(ip: IpAddr, port: u16) -> R<Self> {
         let s = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(5)).map_err(|e| format!("web inspector: {e}"))?;
-        s.set_read_timeout(Some(Duration::from_secs(10))).ok();
-        let mut w = Wir { s, conn: uuid(), partial: vec![] };
+        // Short reads: every wait has its own deadline, so a message the phone skips costs ~1 s, not 10.
+        s.set_read_timeout(Some(Duration::from_millis(800))).ok();
+        let mut w = Wir { s, conn: uuid(), partial: vec![], apps: None };
         w.send_raw(plist::Value::Dictionary(dict(&[("Label", "mobiusagent-driver".into()), ("ProtocolVersion", "2".into()), ("Request", "RSDCheckin".into())])))?;
         for want in ["RSDCheckin", "StartService"] {
             let r = w.read_raw()?;
@@ -110,17 +135,38 @@ impl Wir {
             } else { d };
             let sel = d.get("__selector").and_then(|v| v.as_string()).unwrap_or("").to_string();
             let arg = d.get("__argument").and_then(|v| v.as_dictionary()).cloned().unwrap_or_default();
+            // The phone pushes app changes; keep the current list so later calls don't wait for it.
+            match sel.as_str() {
+                "_rpc_reportConnectedApplicationList:" => {
+                    self.apps = Some(arg.get("WIRApplicationDictionaryKey").and_then(|v| v.as_dictionary()).into_iter().flatten()
+                        .filter_map(|(k, v)| v.as_dictionary().map(|d| (k.clone(), d.clone()))).collect());
+                }
+                "_rpc_applicationConnected:" | "_rpc_applicationUpdated:" => if let Some(id) = arg.get("WIRApplicationIdentifierKey").and_then(|v| v.as_string()) {
+                    self.apps.get_or_insert_with(Default::default).insert(id.to_string(), arg.clone());
+                },
+                "_rpc_applicationDisconnected:" => if let Some(id) = arg.get("WIRApplicationIdentifierKey").and_then(|v| v.as_string()) {
+                    if let Some(a) = self.apps.as_mut() { a.remove(id); }
+                },
+                _ => {}
+            }
             return Ok((sel, arg));
         }
     }
+    /// One queued message if any arrives within ~50 ms (used to drain pushes between calls).
+    fn recv_now(&mut self) -> R<(String, plist::Dictionary)> {
+        self.s.set_read_timeout(Some(Duration::from_millis(50))).ok();
+        let r = self.recv();
+        self.s.set_read_timeout(Some(Duration::from_millis(800))).ok();
+        r
+    }
     /// Read until `want` arrives (or the deadline), returning its argument.
-    fn wait(&mut self, want: &str, secs: u64) -> R<plist::Dictionary> {
-        let until = Instant::now() + Duration::from_secs(secs);
+    fn wait(&mut self, want: &str, secs: f64) -> R<plist::Dictionary> {
+        let until = Instant::now() + Duration::from_secs_f64(secs);
         while Instant::now() < until {
             match self.recv() {
                 Ok((s, a)) if s == want => return Ok(a),
                 Ok(_) => {}
-                Err(e) if e.contains("timed out") || e.contains("Resource temporarily") || e.contains("would block") => break,
+                Err(e) if is_timeout(&e) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -128,35 +174,39 @@ impl Wir {
     }
 
     /// Apps with inspectable content: (app id, bundle id, name).
-    fn apps(&mut self) -> R<Vec<(String, String, String)>> {
-        let a = self.wait("_rpc_reportConnectedApplicationList:", 5)?;
+    fn apps(&mut self, secs: f64) -> R<Vec<(String, String, String)>> {
+        // Drain anything queued (app changes), then use the tracked list; on a fresh connection wait for the first one.
+        while let Ok(_) = self.recv_now() {}
+        if self.apps.is_none() { self.wait("_rpc_reportConnectedApplicationList:", secs)?; }
         let mut out = vec![];
-        for (k, v) in a.get("WIRApplicationDictionaryKey").and_then(|v| v.as_dictionary()).into_iter().flatten() {
-            let d = v.as_dictionary().cloned().unwrap_or_default();
+        for (k, d) in self.apps.clone().unwrap_or_default() {
             if d.get("WIRIsApplicationProxyKey").and_then(|v| v.as_boolean()) == Some(true) { continue; }
             let s = |key: &str| d.get(key).and_then(|v| v.as_string()).unwrap_or("").to_string();
             out.push((k.clone(), s("WIRApplicationBundleIdentifierKey"), s("WIRApplicationNameKey")));
         }
         Ok(out)
     }
-    /// Pages of one app: (page id, title, url, type).
-    fn listing(&mut self, app: &str) -> R<Vec<(u64, String, String, String)>> {
+    /// Pages of every app at once: ask them all, then collect answers until each replied or the shared deadline (system
+    /// daemons in the list, like lockdownd, never answer). Returns (app id, page id, title, url, type).
+    fn listings(&mut self, apps: &[String], secs: f64) -> R<Vec<(String, u64, String, String, String)>> {
         let conn = self.conn.clone();
-        self.send("_rpc_forwardGetListing:", dict(&[("WIRConnectionIdentifierKey", conn.into()), ("WIRApplicationIdentifierKey", app.into())]))?;
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until {
-            let (s, a) = self.recv()?;
-            if s != "_rpc_applicationSentListing:" || a.get("WIRApplicationIdentifierKey").and_then(|v| v.as_string()) != Some(app) { continue; }
-            let mut out = vec![];
+        for app in apps { self.send("_rpc_forwardGetListing:", dict(&[("WIRConnectionIdentifierKey", conn.clone().into()), ("WIRApplicationIdentifierKey", app.as_str().into())]))?; }
+        let mut waiting: std::collections::HashSet<&str> = apps.iter().map(|a| a.as_str()).collect();
+        let mut out = vec![];
+        let until = Instant::now() + Duration::from_secs_f64(secs);
+        while !waiting.is_empty() && Instant::now() < until {
+            let (s, a) = match self.recv() { Ok(m) => m, Err(e) if is_timeout(&e) => continue, Err(e) => return Err(e) };
+            if s != "_rpc_applicationSentListing:" { continue; }
+            let Some(app) = a.get("WIRApplicationIdentifierKey").and_then(|v| v.as_string()) else { continue };
+            if !waiting.remove(app) { continue; }
             for (_, p) in a.get("WIRListingKey").and_then(|v| v.as_dictionary()).into_iter().flatten() {
                 let p = p.as_dictionary().cloned().unwrap_or_default();
                 let s = |key: &str| p.get(key).and_then(|v| v.as_string()).unwrap_or("").to_string();
                 let id = p.get("WIRPageIdentifierKey").and_then(|v| v.as_unsigned_integer()).unwrap_or(0);
-                out.push((id, s("WIRTitleKey"), s("WIRURLKey"), s("WIRTypeKey")));
+                out.push((app.to_string(), id, s("WIRTitleKey"), s("WIRURLKey"), s("WIRTypeKey")));
             }
-            return Ok(out);
         }
-        Err("web inspector: no listing".into())
+        Ok(out)
     }
 
     /// Evaluate `expr` in a page and return its value (JSON). Newer iOS wraps page messages in the Target domain.
@@ -169,31 +219,41 @@ impl Wir {
             for (k, v) in extra { d.insert((*k).into(), v.clone()); }
             d
         };
-        self.send("_rpc_forwardSocketSetup:", base(&[("WIRAutomaticallyPause", false.into()), ("WIRMessageDataTypeChunkSupportedKey", plist::Value::Integer(0.into()))]))?;
+        let setup = base(&[("WIRAutomaticallyPause", false.into()), ("WIRMessageDataTypeChunkSupportedKey", plist::Value::Integer(0.into()))]);
+        self.send("_rpc_forwardSocketSetup:", setup.clone())?;
         let inner = json!({ "id": 1, "method": "Runtime.evaluate", "params": { "expression": expr, "returnByValue": true, "awaitPromise": true } });
         let mut target: Option<String> = None;
-        let mut sent = false;
+        let mut sent_at: Option<Instant> = None;
+        let mut tries = 0;
         let started = Instant::now();
         let until = started + Duration::from_secs(secs);
         while Instant::now() < until {
-            // Wait briefly for Target.targetCreated; pages on older iOS take Runtime messages directly.
-            if !sent && (target.is_some() || started.elapsed() > Duration::from_millis(1500)) {
+            // Newer iOS announces a target first (Target.targetCreated); older pages take Runtime messages directly.
+            if sent_at.is_none() && (target.is_some() || started.elapsed() > Duration::from_millis(600)) {
                 let msg = match &target {
                     Some(t) => json!({ "id": 100, "method": "Target.sendMessageToTarget", "params": { "targetId": t, "message": inner.to_string() } }),
                     None => inner.clone(),
                 };
                 self.send("_rpc_forwardSocketData:", base(&[("WIRSocketDataKey", plist::Value::Data(msg.to_string().into_bytes()))]))?;
-                sent = true;
+                sent_at = Some(Instant::now());
+            }
+            // The phone sometimes drops the first setup of a fresh connection: no answer in 2.5 s, set up again and resend.
+            if sent_at.is_some_and(|t| t.elapsed() > Duration::from_millis(2500)) && tries < 3 {
+                tries += 1;
+                target = None;
+                sent_at = None;
+                self.send("_rpc_forwardSocketSetup:", setup.clone())?;
+                continue;
             }
             let (s, a) = match self.recv() {
                 Ok(m) => m,
-                Err(e) if !sent && (e.contains("timed out") || e.contains("Resource temporarily")) => continue,
+                Err(e) if is_timeout(&e) => continue,
                 Err(e) => return Err(e),
             };
             if s != "_rpc_applicationSentData:" { continue; }
             let Some(raw) = a.get("WIRMessageDataKey").and_then(|v| v.as_data()) else { continue };
             let Ok(m) = serde_json::from_slice::<Value>(raw) else { continue };
-            if m["method"] == "Target.targetCreated" && target.is_none() { target = m["params"]["targetInfo"]["targetId"].as_str().map(String::from); continue; }
+            if m["method"] == "Target.targetCreated" { if target.is_none() { target = m["params"]["targetInfo"]["targetId"].as_str().map(String::from); } continue; }
             let reply = if m["method"] == "Target.dispatchMessageFromTarget" { serde_json::from_str::<Value>(m["params"]["message"].as_str().unwrap_or("")).unwrap_or(Value::Null) } else { m };
             if reply["id"] != 1 { continue; }
             // Detach from the page so the phone frees this inspector session (otherwise sessions pile up and it stops answering).
@@ -208,6 +268,7 @@ impl Wir {
     }
 }
 
+fn is_timeout(e: &str) -> bool { e.contains("timed out") || e.contains("Resource temporarily") || e.contains("would block") }
 fn dict(kv: &[(&str, plist::Value)]) -> plist::Dictionary { kv.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect() }
 fn uuid() -> String {
     let mut b = [0u8; 16];
@@ -220,31 +281,31 @@ const HINT: &str = "Turn on Settings › Apps › Safari › Advanced › Web In
 
 /// `webviews`: every inspectable page on the phone.
 pub fn webviews(ip: IpAddr) -> R<Value> {
-    let mut w = Wir::open(ip)?;
-    let apps = w.apps().map_err(|e| format!("{e}. {HINT}"))?;
-    let mut pages = vec![];
-    for (app, bundle, name) in apps {
-        for (id, title, url, kind) in w.listing(&app).unwrap_or_default() {
+    with_conn(ip, |w| {
+        let apps = w.apps(5.0).map_err(|e| format!("{e}. {HINT}"))?;
+        let ids: Vec<String> = apps.iter().map(|a| a.0.clone()).collect();
+        let mut pages = vec![];
+        for (app, id, title, url, kind) in w.listings(&ids, 4.0)? {
             if kind.contains("JavaScript") || kind.contains("ServiceWorker") { continue; }
+            let (bundle, name) = apps.iter().find(|a| a.0 == app).map(|a| (a.1.clone(), a.2.clone())).unwrap_or_default();
             pages.push(json!({ "socket": format!("{app}|{id}"), "app": bundle, "app_name": name, "id": id.to_string(), "title": title, "url": url }));
         }
-    }
-    Ok(json!({ "pages": pages, "hint": if pages.is_empty() { HINT } else { "" } }))
+        Ok(json!({ "pages": pages, "hint": if pages.is_empty() { HINT } else { "" } }))
+    })
 }
 
 /// `webview_eval` / `webview_dom` on a page from `webviews` (socket = "<app id>|<page id>"; omitted = the first page).
 pub fn eval(ip: IpAddr, socket: Option<&str>, expr: &str, secs: u64) -> R<Value> {
-    let mut w = Wir::open(ip)?;
-    let (app, page) = match socket.and_then(|s| s.split_once('|')) {
-        Some((a, p)) => (a.to_string(), p.parse::<u64>().map_err(|_| "invalid socket".to_string())?),
-        None => {
-            let apps = w.apps().map_err(|e| format!("{e}. {HINT}"))?;
-            let mut first = None;
-            for (app, _, _) in apps { if let Some(p) = w.listing(&app).unwrap_or_default().into_iter().find(|p| !p.3.contains("JavaScript")) { first = Some((app, p.0)); break; } }
-            first.ok_or_else(|| format!("no inspectable page. {HINT}"))?
-        }
-    };
-    if socket.is_some() { let _ = w.apps(); }
-    let v = w.eval(&app, page, expr, secs)?;
-    Ok(json!({ "app": app, "page": page, "value": v }))
+    with_conn(ip, |w| {
+        let (app, page) = match socket.and_then(|s| s.split_once('|')) {
+            Some((a, p)) => (a.to_string(), p.parse::<u64>().map_err(|_| "invalid socket".to_string())?),
+            None => {
+                let ids: Vec<String> = w.apps(5.0).map_err(|e| format!("{e}. {HINT}"))?.into_iter().map(|a| a.0).collect();
+                w.listings(&ids, 4.0)?.into_iter().find(|p| !p.4.contains("JavaScript") && !p.4.contains("ServiceWorker")).map(|p| (p.0, p.1))
+                    .ok_or_else(|| format!("no inspectable page. {HINT}"))?
+            }
+        };
+        let v = w.eval(&app, page, expr, secs)?;
+        Ok(json!({ "app": app, "page": page, "value": v }))
+    })
 }
