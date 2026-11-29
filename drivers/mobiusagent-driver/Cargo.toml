@@ -14,7 +14,7 @@ plist = "1"
 # WebView/Chrome DevTools protocol (Android). MIT/Apache-2.0.
 tungstenite = "0.24"
 # iOS: start WebDriverAgent through Apple's test-manager protocol directly (no xcodebuild per start). MIT.
-idevice = { version = "0.1.68", features = ["xctest", "wda", "usbmuxd", "syslog_relay", "crashreportcopymobile", "installation_proxy", "afc", "house_arrest", "sysmontap", "graphics", "device_info"] }
+idevice = { version = "0.1.68", features = ["xctest", "wda", "usbmuxd", "syslog_relay", "crashreportcopymobile", "installation_proxy", "afc", "house_arrest", "sysmontap", "graphics", "device_info", "rsd"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 

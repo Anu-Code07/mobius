@@ -60,7 +60,7 @@ fn connect(udid: &str, port: u16) -> R<Box<dyn Stream>> {
 
 static TUNNELS: Mutex<Option<HashMap<String, std::net::IpAddr>>> = Mutex::new(None);
 /// The CoreDevice tunnel address of a wirelessly connected iPhone, cached (devicectl takes about a second).
-fn tunnel_ip(udid: &str) -> Option<std::net::IpAddr> {
+pub(crate) fn tunnel_ip(udid: &str) -> Option<std::net::IpAddr> {
     if let Some(ip) = TUNNELS.lock().unwrap().get_or_insert_with(HashMap::new).get(udid) { return Some(*ip); }
     devicectl_list();
     TUNNELS.lock().unwrap().get_or_insert_with(HashMap::new).get(udid).copied()
@@ -216,7 +216,7 @@ fn exited(pid: u32) -> bool {
 }
 static SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-fn wda_home() -> std::path::PathBuf {
+pub(crate) fn wda_home() -> std::path::PathBuf {
     std::env::var("MOBIUS_WDA_DIR").map(Into::into).unwrap_or_else(|_| std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".mobius/wda"))
 }
 
@@ -646,7 +646,17 @@ pub fn handle(op: &str, udid: &str, req: &Value, max_jpeg: impl Fn(&[u8], u32) -
         "shutdown" => simctl(&["shutdown", udid]),
         "notifications" => Err("iOS does not let tools read other apps' notifications".into()),
         "flow_record_start" | "flow_record_stop" => Err("recording a human's touches is Android-only (iOS exposes no input event stream)".into()),
-        "webviews" | "webview_eval" | "webview_dom" => Err("WebView inspection is Android-only today (iOS needs Safari's Web Inspector)".into()),
+        "webviews" | "webview_eval" | "webview_dom" => {
+            let ip = tunnel_ip(udid).ok_or("WebView inspection on iPhone needs the CoreDevice tunnel: pair the phone in Xcode (USB or Wi-Fi) and keep it unlocked")?;
+            if op == "webviews" { return crate::webinspector::webviews(ip); }
+            let expr = if op == "webview_dom" { "document.documentElement.outerHTML".to_string() } else { req["js"].as_str().ok_or("missing `js`")?.to_string() };
+            let mut r = crate::webinspector::eval(ip, req["socket"].as_str(), &expr, req["timeout_s"].as_u64().unwrap_or(30))?;
+            if op == "webview_dom" {
+                let max = req["max_chars"].as_u64().unwrap_or(200_000) as usize;
+                r["value"] = json!(r["value"].as_str().unwrap_or("").chars().take(max).collect::<String>());
+            }
+            Ok(r)
+        }
         "biometric" => {
             // Simulators only: Face ID / Touch ID match or fail.
             let ok = req["match"].as_bool().unwrap_or(true);
