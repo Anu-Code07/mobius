@@ -13,6 +13,7 @@
     "approval_timeout_s": { "type": "integer", "minimum": 5 },
     "approval_auth": { "enum": ["none", "device_owner"], "description": "device_owner: approving also needs the human's biometric/password." },
     "dry_run": { "type": "boolean", "description": "Decide and audit, but don't ask for approval. Blocks still apply." },
+    "trusted_apps": { "type": "array", "items": { "type": "string" }, "description": "App-id patterns whose own mobius:safe declarations are honoured. Apps can always tighten (mobius:<class>, :never, mobius-policy); only trusted apps may loosen." },
     "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" }, "description": "First match wins. Rules may tighten anything; they never loosen a block." }
   },
   "additionalProperties": false,

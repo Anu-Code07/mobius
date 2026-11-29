@@ -26,6 +26,8 @@ export interface PolicyConfig {
   rules: PolicyRule[];
   /** Compute and audit decisions but don't enforce approvals (blocks still enforced). For tuning rules on emulators. */
   dry_run: boolean;
+  /** Apps whose own `mobius:safe` declarations Mobius honours (regex on app id). Apps can always tighten; only these may loosen. */
+  trusted_apps: string[];
 }
 
 export interface PolicyRule {
@@ -77,6 +79,7 @@ export const DEFAULT_POLICY: PolicyConfig = {
   version: 'default',
   rules: [],
   dry_run: false,
+  trusted_apps: [],
 };
 
 /** Where the running server's policy lives: MOBIUS_POLICY, else ~/.mobius/policy.json (written by mobius_update_policy). */
@@ -130,11 +133,35 @@ export const readable = (s: string) => s.normalize('NFKC').replace(INVISIBLE, ''
  *   mobius_<class>[_<amount>[_<CURRENCY>]]   e.g. Android resource id com.shop:id/mobius_payment_438_INR
  * A declaration is authoritative: it outranks the visible label (which an app or attacker may word any way).
  */
-const DECLARED = /(?:^|[^a-z])mobius[:_](payment|booking|send|delete|account|install|secret)(?:[:_](\d+(?:\.\d+)?))?(?:[:_]([a-z]{3}))?(?![a-z])/i;
-export interface Declaration { action_class: ActionClass; amount: number | null; currency: string | null }
+const DECLARED = /(?:^|[^a-z])mobius[:_](payment|booking|send|delete|account|install|secret)(?:[:_](\d+(?:\.\d+)?))?(?:[:_]([a-z]{3}))?(?:[:_](never))?(?![a-z])/i;
+/** `never`: the app does not let AI agents do this at all, not even with the user's approval (e.g. "Close account"). */
+export interface Declaration { action_class: ActionClass; amount: number | null; currency: string | null; never?: boolean }
 export function declaredAction(e: Element | null | undefined): Declaration | null {
   const m = e ? DECLARED.exec(`${e.resource_id ?? ''} ${e.label ?? ''}`) : null;
-  return m ? { action_class: m[1]!.toLowerCase() as ActionClass, amount: m[2] ? Number(m[2]) : null, currency: m[3]?.toUpperCase() ?? null } : null;
+  return m ? { action_class: m[1]!.toLowerCase() as ActionClass, amount: m[2] ? Number(m[2]) : null, currency: m[3]?.toUpperCase() ?? null, ...(m[4] ? { never: true } : {}) } : null;
+}
+/** `mobius:safe`: the app says this control is harmless for agents. Honoured only for apps the operator trusts. */
+const SAFE = /(?:^|[^a-z])mobius[:_]safe(?![a-z])/i;
+export const declaredSafe = (e: Element | null | undefined) => !!e && SAFE.test(`${e.resource_id ?? ''} ${e.label ?? ''}`);
+/**
+ * App-wide agent policy, declared by the app on any element (usually its root): `mobius-policy:max:2000:INR` caps what
+ * agents may pay in the app; `mobius-policy:agents:never` opts the app out of agents acting in it. Android resource ids
+ * use underscores: mobius_policy_max_2000_INR. Apps can only tighten with it.
+ */
+export interface AppPolicy { max_amount: number | null; currency: string | null; agents_never: boolean }
+export function appPolicy(screen: Element[] | undefined): AppPolicy | null {
+  for (const e of screen ?? []) {
+    const m = /(?:^|[^a-z])mobius[-_]policy((?:[:_][\w.]+)+)/i.exec(`${e.resource_id ?? ''} ${e.label ?? ''}`);
+    if (!m) continue;
+    const t = m[1]!.split(/[:_]/).filter(Boolean);
+    const p: AppPolicy = { max_amount: null, currency: null, agents_never: false };
+    for (let i = 0; i < t.length; i++) {
+      if (t[i]!.toLowerCase() === 'max' && /^\d+(\.\d+)?$/.test(t[i + 1] ?? '')) { p.max_amount = Number(t[++i]); if (/^[a-z]{3}$/i.test(t[i + 1] ?? '')) p.currency = t[++i]!.toUpperCase(); }
+      else if (t[i]!.toLowerCase() === 'agents' && (t[i + 1] ?? '').toLowerCase() === 'never') { p.agents_never = true; i++; }
+    }
+    return p;
+  }
+  return null;
 }
 
 /** Generic "go ahead" buttons: harmless on most screens, a commit on a checkout screen. */
@@ -232,10 +259,11 @@ export class Policy {
   private blocked!: RegExp | null;
   private approvalApps!: RegExp | null;
   private risky!: RegExp;
+  private trusted!: RegExp | null;
 
   constructor(config: PolicyConfig = loadPolicy(), file?: string) {
     // Own copies of the lists: edits must never mutate DEFAULT_POLICY.
-    this.config = { ...config, blocked_apps: [...config.blocked_apps], approval_apps: [...config.approval_apps], risky_words: [...config.risky_words] };
+    this.config = { ...config, blocked_apps: [...config.blocked_apps], approval_apps: [...config.approval_apps], risky_words: [...config.risky_words], trusted_apps: [...(config.trusted_apps ?? [])] };
     this.file = file;
     this.compile();
   }
@@ -244,6 +272,7 @@ export class Policy {
     this.blocked = appRe(this.config.blocked_apps);
     this.approvalApps = appRe(this.config.approval_apps);
     this.risky = wordRe(this.config.risky_words);
+    this.trusted = appRe(this.config.trusted_apps ?? []);
   }
 
   /** Add or remove entries from one list, recompile, and save to `file`. Returns what actually changed. */
@@ -293,6 +322,12 @@ export class Policy {
     if (this.appBlocked(ctx.targetApp ?? null)) return out('blocked', `${ctx.targetApp} is in a blocked app category (finance/credentials)`);
     if (ctx.nav) return out('allow', 'navigation key');
     if (this.appBlocked(ctx.app)) return out('blocked', `${ctx.app} is in a blocked app category (finance/credentials)`);
+    const ap = ctx.mutating ? appPolicy(ctx.screen) : null;
+    if (ap?.agents_never) return out('blocked', `${ctx.app ?? 'this app'} does not allow AI agents to act in it`, 'unknown', 'app.policy');
+    if (ap?.max_amount !== null && ap?.max_amount !== undefined) {
+      const amt = amountCeiling(declaredAction(ctx.target)?.amount ?? amountInvolved(ctx.target, ctx.screen), ctx.screen);
+      if (amt !== null && amt > ap.max_amount && (ctx.tool === 'tap' || ctx.tool === 'swipe')) return out('blocked', `${ctx.app ?? 'the app'} allows agents to pay up to ${ap.currency ?? ''} ${ap.max_amount}; this is ${amt}`.replace('  ', ' '), 'payment', 'app.policy');
+    }
     if (!ctx.mutating) return out('allow', 'read-only');
     if (ctx.url && /^(intent|file|content|javascript|data):/i.test(ctx.url)) return out('blocked', 'URL scheme not allowed');
     // Anything but a web page jumps into another app (UPI, phone, SMS, store install, deep links): a human decides.
@@ -318,7 +353,13 @@ export class Policy {
     if (gesture) {
       for (const e of [...(t ? [t] : []), ...(ctx.under ?? [])]) {
         const d = declaredAction(e);
+        if (d?.never) return out('blocked', `the app does not allow AI agents to do this (${d.action_class})`, d.action_class, 'app.never');
         if (d) return out('approval_required', `the app declares this control a ${d.action_class} action${d.amount !== null ? ` of ${d.currency ?? ''} ${d.amount}`.replace('  ', ' ') : ''}`, d.action_class, 'app.declared');
+      }
+      // A control the app marks safe, in an app the operator trusts: no ask. Anything under the finger must agree (no
+      // declared or risky overlay), so a "safe" sticker can't sit on top of a Pay button.
+      if (t && declaredSafe(t) && ctx.app && this.trusted?.test(ctx.app) && !(ctx.under ?? []).some(e => e.id !== t.id && !declaredSafe(e) && this.risky.test(wordsOf(e)))) {
+        return out('allow', `the app declares this control safe for agents (${ctx.app} is trusted)`, 'unknown', 'app.safe');
       }
     }
     // Layer 1: the target, or anything under the tap point (overlays), says it commits: any language, icon glyphs,

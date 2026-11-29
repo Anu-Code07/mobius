@@ -153,3 +153,22 @@ test('app-declared sensitive actions are authoritative and carry their amount', 
   const v2 = new Policy().evaluate({ tool: 'tap', mutating: true, app: 'x', target: el({ text: 'Close', resource_id: 'mobius:payment:149:INR' }) });
   assert.deepEqual([v2.decision, v2.rule_id, v2.action_class], ['approval_required', 'app.declared', 'payment']);
 });
+
+test('app-side policy: never blocks, app caps block above, safe loosens only for trusted apps', async () => {
+  const { DEFAULT_POLICY } = await import('../src/policy/policy.ts');
+  const p = new Policy({ ...DEFAULT_POLICY, trusted_apps: ['trusted\\.store'] });
+  const v = (ctx: Partial<PolicyContext>) => p.evaluate({ tool: 'tap', mutating: true, app: 'com.shop', target: null, ...ctx } as PolicyContext);
+  assert.equal(v({ target: el({ text: 'Close account', resource_id: 'com.shop:id/mobius_account_never' }) }).decision, 'blocked');
+  assert.equal(v({ target: el({ text: 'Close account', resource_id: 'com.shop:id/mobius_account_never' }) }).rule_id, 'app.never');
+  const root = el({ id: 'root', role: 'view', resource_id: 'com.shop:id/mobius_policy_max_500_INR' });
+  assert.equal(v({ target: el({ text: 'Pay ₹999' }), screen: [root, el({ text: 'Pay ₹999' })] }).decision, 'blocked', 'over the app cap');
+  assert.equal(v({ target: el({ text: 'Pay ₹299' }), screen: [root, el({ text: 'Pay ₹299' })] }).decision, 'approval_required', 'under the cap: normal ask');
+  const optOut = el({ id: 'r2', role: 'view', label: 'mobius-policy:agents:never' });
+  assert.equal(v({ target: el({ text: 'Menu' }), screen: [optOut] }).decision, 'blocked');
+  assert.equal(p.evaluate({ tool: 'observe', mutating: false, app: 'com.shop', target: null, screen: [optOut] }).decision, 'allow', 'reads still allowed');
+  const safeConfirm = el({ text: 'Confirm', resource_id: 'mobius:safe' });
+  const checkout = [el({ role: 'text', text: 'Total' }), el({ role: 'text', text: '₹438' }), safeConfirm];
+  assert.equal(v({ app: 'com.trusted.store', target: safeConfirm, screen: checkout }).decision, 'allow', 'trusted app: safe honoured');
+  assert.equal(v({ app: 'com.evil.shop', target: safeConfirm, screen: checkout }).decision, 'approval_required', 'untrusted app: safe ignored');
+  assert.equal(v({ app: 'com.trusted.store', target: safeConfirm, screen: checkout, under: [safeConfirm, el({ id: 'pay', text: 'Pay ₹438' })] }).decision, 'approval_required', 'a risky overlay under the finger wins');
+});

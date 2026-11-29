@@ -89,6 +89,17 @@ mobius_<class>[_<amount>[_<CURRENCY>]]     e.g.  com.shop:id/mobius_payment   (A
 
 A declaration is **authoritative**. It outranks the visible label, so a button relabelled "Close" can't hide a payment. A declared amount feeds amount rules.
 
+Directives and app-wide policy:
+
+```
+mobius:<class>[:<amount>[:<CURRENCY>]]:never     agents may not do this at all, even with approval   (rule_id app.never)
+mobius:safe                                      harmless for agents; honoured only for operator-trusted apps (app.safe)
+mobius-policy:max:<amount>[:<CURRENCY>]          agents may pay at most this in the app               (app.policy)
+mobius-policy:agents:never                       agents may not act in this app (reads still allowed)  (app.policy)
+```
+
+An app can always **tighten** what agents may do in it. It can **loosen** only through `mobius:safe`, and only when the operator lists it in `trusted_apps`. A `safe` mark never covers an overlay that says it commits.
+
 Flutter: [`mobius_protect`](../../packages/mobius_protect) (`MobiusProtect(action: SensitiveAction.payment, amount: …, currency: 'INR', child: …)`).
 
 ## 8. Conformance
