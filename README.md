@@ -333,6 +333,8 @@ npx -y @anuraghq/mobius <command>
 | `stop` / `resume` | Kill switch: refuse every agent action on this machine, or allow them again |
 | `audit verify` | Check the audit log's hash chain and signatures |
 | `audit export` | Print the audit log as JSONL |
+| `report [session] [--out file]` | A shareable HTML report of one agent session (default: the latest): every action, what needed you, what was refused or blocked, money involved, and whether the log verifies. `--list` shows sessions. Agents can write one with `mobius_session_report` |
+| `phone [off]` | Approve actions from your phone (ntfy push with Approve / Reject) |
 | `session issue --agent <name> [--ttl 8h] [--policy-version v3]` | Mint a signed session token for an agent |
 | `session revoke <id>` | Revoke a session token |
 | `keys` / `keys --all` / `keys rotate` | Show or rotate the install's signing key |

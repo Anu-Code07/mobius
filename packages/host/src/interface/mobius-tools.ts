@@ -18,6 +18,7 @@ import type { Element, Observation } from '../core/protocol.ts';
 import type { Mobius } from '../infrastructure/registry.ts';
 import { EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
 import { GRANTABLE, type Grant } from '../infrastructure/plane.ts';
+import { sessionReport } from '../observability/report.ts';
 
 type Handler = (a: any) => Promise<any>;
 type Out = { content: { type: string; text?: string }[]; isError?: boolean };
@@ -534,6 +535,15 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       mobius.plane.grants.push(g);
       return json({ grant: g.id, goal, apps, allow, max_amount: g.max_amount, expires_at: new Date(g.expires).toISOString() });
     });
+
+  tool('session_report', 'Session Report', 'Write a shareable HTML report of this session from the signed audit log: every action, what needed the user, what was refused or blocked, money involved, and whether the log verifies. Call it at the end of a task and give the user the path.',
+    { output: z.string().optional() },
+    async ({ output }: { output?: string }) => {
+      const { html, session_id } = sessionReport(mobius.audit, mobius.plane.session_id);
+      const file = outPath(output ?? `session-${session_id}.html`);
+      writeFileSync(file, html, { mode: 0o600 });
+      return json({ saved: file, session_id });
+    }, true);
 
   tool('end_grant', 'End Task Grant', 'End a task grant (or all of them) as soon as the task is done.', { grant: z.string().optional() },
     async ({ grant }: { grant?: string }) => {

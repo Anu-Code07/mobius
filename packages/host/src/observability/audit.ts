@@ -100,6 +100,15 @@ export class AuditLog {
     return this.db.prepare('SELECT * FROM actions ORDER BY rowid DESC LIMIT ?').all(limit);
   }
 
+  /** Agent sessions in the log, newest first. */
+  sessions(): { session_id: string; started: string; actions: number }[] {
+    return this.db.prepare('SELECT session_id, MIN(ts) AS started, COUNT(*) AS actions FROM actions WHERE session_id IS NOT NULL GROUP BY session_id ORDER BY MIN(rowid) DESC').all() as any[];
+  }
+  /** One session's rows, oldest first. */
+  sessionRows(sid: string) {
+    return this.db.prepare('SELECT * FROM actions WHERE session_id = ? ORDER BY rowid').all(sid);
+  }
+
   /** All chained rows, oldest first, as JSON lines (for export to a SIEM / evidence store). */
   exportJsonl(): string {
     return (this.db.prepare('SELECT * FROM actions WHERE hash IS NOT NULL ORDER BY rowid').all() as Row[]).map(r => JSON.stringify(r)).join('\n');

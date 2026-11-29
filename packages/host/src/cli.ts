@@ -5,7 +5,8 @@ import { createServer } from './interface/mcp.ts';
 import { createEngine } from './interface/engine.ts';
 import { createHttpServer } from './interface/http.ts';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname as pathDirname, join as pathJoin } from 'node:path';
 import { issueSession, rotateInstallKey, verifySession } from './observability/signing.ts';
 /** Session tokens are verified with this install's key, or an operator key (MOBIUS_SESSION_PUBKEY = path to a PEM). */
 const operatorKey = process.env.MOBIUS_SESSION_PUBKEY ? readFileSync(process.env.MOBIUS_SESSION_PUBKEY, 'utf8') : undefined;
@@ -81,6 +82,7 @@ Usage: npx -y @anuraghq/mobius <command>
   phone [off]                 Approve actions from your phone (ntfy push with Approve / Reject)
   stop | resume               Kill switch: refuse, or allow again, every agent action
   audit verify | export       Check or print the signed audit log
+  report [session] [--out f]  HTML report of an agent session (default: the latest); --list shows sessions
   session issue | revoke      Signed agent sessions
   keys [--all] | keys rotate  The install's signing key
   --version                   Print the version
@@ -413,6 +415,20 @@ if (cmd === 'mcp') {
 } else if (cmd === 'resume') {
   rmSync(killSwitchPath(), { force: true });
   process.stdout.write('Kill switch released.\n');
+} else if (cmd === 'report') {
+  // Shareable HTML report of one agent session (default: the latest) from the signed audit log.
+  const { sessionReport } = await import('./observability/report.ts');
+  const audit = new AuditLog();
+  if (process.argv[3] === '--list') { for (const x of audit.sessions().slice(0, 20)) say(`${x.session_id}  ${x.started}  ${x.actions} actions`); process.exit(0); }
+  const sid = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : undefined;
+  const oi = process.argv.indexOf('--out');
+  try {
+    const { html, session_id } = sessionReport(audit, sid);
+    const out = oi > 0 && process.argv[oi + 1] ? process.argv[oi + 1]! : pathJoin(mobiusHome(), 'outputs', `session-${session_id}.html`);
+    mkdirSync(pathDirname(out), { recursive: true });
+    writeFileSync(out, html, { mode: 0o600 });
+    say(`Report for ${session_id}: ${out}`);
+  } catch (e) { say((e as Error).message); process.exit(1); }
 } else if (cmd === 'audit' && process.argv[3] === 'export') {
   process.stdout.write(new AuditLog().exportJsonl() + '\n');
 } else if (cmd === 'audit' && process.argv[3] === 'verify') {

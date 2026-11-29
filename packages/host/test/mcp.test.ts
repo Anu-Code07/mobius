@@ -342,3 +342,22 @@ test('task grants: one approval covers a task up to its budget; outside it, Mobi
   assert.equal(grantFor(mobius.plane.grants, { decision: 'approval_required', reason: '', action_class: 'payment', rule_id: '', amount: 1 }, 'com.other'), null);
   assert.equal((await call('mobius_end_grant', {})).ended, 1);
 });
+
+test('session report: every action with who decided, written to the output folder', async () => {
+  const dir = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'mobius-out-'));
+  process.env.MOBIUS_OUTPUT_DIR = dir;
+  const { call, fake } = await setup('rejected');
+  const o = await call('observe');
+  await call('tap', { element_id: o.elements.find((e: any) => e.text === 'Next').id });
+  fake.screen = 'home';
+  const o2 = await call('observe');
+  await call('tap', { element_id: o2.elements.find((e: any) => /Pay now/.test(e.text)).id });
+  const r = await call('mobius_session_report', {});
+  const html = (await import('node:fs')).readFileSync(r.saved, 'utf8');
+  assert.ok(r.saved.startsWith(dir));
+  assert.match(html, /not approved, nothing done/, 'the rejected Pay tap');
+  assert.match(html, /allowed/, 'the ordinary tap');
+  assert.match(html, /Audit log verified/);
+  assert.doesNotMatch(html, /<script/i);
+  delete process.env.MOBIUS_OUTPUT_DIR;
+});
