@@ -141,6 +141,25 @@ const AMOUNT = /(₹|rs\.?|inr|\$|€|£)\s?\d/i;
 /** "Slide to <verb>" controls that only move around the app (tabs, toggles, galleries). Any other verb is a possible commit. */
 const NAV_SLIDER = /^(switch|change|toggle|view|see|explore|browse|navigate|scroll|zoom|refresh|dismiss|close|cancel|next|previous|more)$/i;
 
+/** A search / filter / address field: submitting it looks things up, it doesn't send anything. */
+const LOOKUP_FIELD = /\b(search|find|filter|look ?up|go to|address|url)\b|खोज/i;
+/** Social actions that act as the user in messaging / social apps, beyond the global risky words. */
+const SOCIAL = /\b(like|follow|comment|reply|repost|retweet|call|video call|add friend|connect|invite|react)\b/i;
+/**
+ * An unlabeled icon in a row of 3+ same-size controls at the bottom of the screen is a tab bar entry: navigation, not a commit.
+ * ponytail: geometry only; a lone icon (a chat's Send arrow) never qualifies. Upgrade path: a small icon classifier.
+ */
+export function inTabBar(t: Element | null, screen: Element[] | undefined): boolean {
+  if (!t || !screen?.length) return false;
+  const bottom = Math.max(...screen.map(e => e.bounds.y + e.bounds.height));
+  const cy = t.bounds.y + t.bounds.height / 2;
+  if (cy < bottom * 0.85) return false;
+  const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= Math.max(a, b) * tol;
+  const row = screen.filter(e => (e.clickable || e.id === t.id) && near(e.bounds.height, t.bounds.height, 0.25) && near(e.bounds.width, t.bounds.width, 0.4)
+    && Math.abs(e.bounds.y + e.bounds.height / 2 - cy) <= t.bounds.height / 2);
+  return new Set(row.map(e => Math.round(e.bounds.x / 4))).size >= 3;
+}
+
 /** What kind of consequence an action has; shown in approvals and audit. */
 export type ActionClass = 'payment' | 'booking' | 'send' | 'delete' | 'account' | 'install' | 'permission' | 'secret' | 'unknown';
 const CLASSES: [ActionClass, RegExp][] = [
@@ -336,7 +355,8 @@ export class Policy {
     }
     // Layer 3: fail safe on targets Mobius can't read. A commit button drawn without accessibility is invisible to layer 1.
     // ponytail: x,y anywhere and unlabeled elements on money screens ask; upgrade path is OCR/vision on the tapped region.
-    if (ctx.tool === 'tap' && !words.trim() && (ctx.coordinate || moneyOnScreen(ctx.screen))) {
+    const tab = !words.trim() && inTabBar(t, ctx.screen);
+    if (ctx.tool === 'tap' && !words.trim() && !tab && (ctx.coordinate || moneyOnScreen(ctx.screen))) {
       return out('approval_required', ctx.coordinate
         ? 'tap at coordinates on something Mobius cannot identify (could be a hidden Pay/Book button)'
         : 'unlabeled control on a screen showing an amount due (could be a hidden Pay button)', 'payment');
@@ -346,9 +366,16 @@ export class Policy {
     if ((ctx.tool === 'swipe' || (ctx.tool === 'scroll' && ctx.horizontal)) && ctx.screen?.some(e => { const m = /\b(?:slide|swipe) to\b\s*(\p{L}*)/iu.exec(wordsOf(e)); return !!m && !NAV_SLIDER.test(m[1]!); })) {
       return out('approval_required', 'swipe on a screen with a "slide to …" control (swipe-to-pay/book)', 'payment');
     }
-    if (ctx.submit) return out(this.config.submit, 'submitting text (may send a message or form)', 'send');
-    if (ctx.app && this.approvalApps?.test(ctx.app) && (ctx.tool === 'type' || ctx.tool === 'tap' || ctx.tool === 'swipe')) {
-      return out('approval_required', `${ctx.app} is a sensitive app (messaging, social or finance)`, classify(words));
+    const sensitiveApp = !!ctx.app && !!this.approvalApps?.test(ctx.app);
+    // Submitting a search box looks something up; anywhere else (or in a messaging app) Enter may send.
+    const field = t ?? ctx.screen?.find(e => e.editable && e.focused) ?? null;
+    if (ctx.submit && (sensitiveApp || !field || !LOOKUP_FIELD.test(wordsOf(field)))) return out(this.config.submit, 'submitting text (may send a message or form)', 'send');
+    // Messaging / social apps: ask where the user's voice goes out, not on every tap. Reading, scrolling, opening chats and
+    // typing a draft are free; Send/Post/Share (layer 1), Enter, social actions and unreadable icons (a Send arrow) ask.
+    if (sensitiveApp && ctx.tool === 'tap') {
+      const hit = SOCIAL.exec(words);
+      if (hit) return out('approval_required', `"${hit[0]}" in ${ctx.app} acts as you`, 'send');
+      if (!words.trim() && !tab) return out('approval_required', `unlabeled control in ${ctx.app} (could be a Send button)`, 'send');
     }
     return out('allow', 'no rule matched');
   }
@@ -485,6 +512,9 @@ export class DenyApprover implements Approver {
 }
 
 export function defaultApprover(): Approver {
+  // Bypass mode: the operator (never the agent: it's an env var of the server process) turns every ask into a yes,
+  // real phones included. Hard blocks still apply and every action is still audited.
+  if (process.env.MOBIUS_BYPASS === '1') return new FixedApprover('approved', { anyDevice: true });
   const fixed = process.env.MOBIUS_TEST_APPROVAL;
   if (fixed === 'approved' || fixed === 'rejected' || fixed === 'expired') return new FixedApprover(fixed);
   const hook = process.env.MOBIUS_APPROVAL_WEBHOOK;

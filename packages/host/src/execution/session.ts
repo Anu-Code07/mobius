@@ -115,6 +115,8 @@ export class DeviceSession {
   private recent: { key: string; changed: boolean | null }[] = [];
   private readonly plane: PlaneContext;
   private verdict: Verdict | null = null;
+  /** Approved fail-safe asks (target Mobius couldn't identify), by app + target, until expiry. Never money/send/secret. */
+  private readonly approvedOnce = new Map<string, number>();
 
   constructor(connector: Connector, audit: AuditLog, policy: Policy, approver: Approver, plane: PlaneContext = newPlaneContext(), persistIds = false) {
     this.store = new ObservationStore(persistIds ? connector.deviceId : undefined);
@@ -192,9 +194,14 @@ export class DeviceSession {
     if (decision === 'blocked') throw new MobiusError('POLICY_BLOCKED', `Blocked by policy: ${reason}`, { hint: 'Ask the user to do this step themselves.' });
     if (decision === 'allow') return target;
     const req = { id: newApprovalId(), device_id: this.connector.deviceId, app: latest?.foreground_app ?? null, tool, summary: guard.describe(target), reason, action_class, virtual_device: this.connector.virtual };
+    // The human already said yes to this exact unidentified target in this app: don't ask again for 10 minutes.
+    // ponytail: only class 'unknown' (a fail-safe ask). Pay/send/delete/secret ask every time.
+    const memo = action_class === 'unknown' ? `${req.app}|${tool}|${req.summary}` : null;
+    if (memo && (this.approvedOnce.get(memo) ?? 0) > Date.now()) return target;
     const outcome = await this.approver.request(req, this.policy.config.approval_timeout_s);
     if (outcome === 'rejected') throw new MobiusError('APPROVAL_REJECTED', `User rejected: ${req.summary}`, { hint: 'Do not retry. Ask the user what they want instead.' });
     if (outcome === 'expired') throw new MobiusError('APPROVAL_EXPIRED', `No decision within ${this.policy.config.approval_timeout_s}s: ${req.summary}`, { retryable: true });
+    if (memo) this.approvedOnce.set(memo, Date.now() + 10 * 60_000);
     // Time passed while the human decided (up to minutes): the operator may have stopped Mobius or revoked the agent,
     // and the screen may have moved. Re-check, and confirm what the finger will hit is still what was approved.
     this.checkPlane(guard.ctx.mutating);

@@ -74,7 +74,7 @@ Usage: npx -y @anuraghq/mobius <command>
   init (or install)           Set everything up: installs adb, builds the iOS runner, adds Mobius to your MCP clients
                               (Claude Code, Codex, Cursor, VS Code, Claude Desktop, Windsurf, Gemini, Copilot, Kiro, Amp, opencode...)
                               --clients cursor,vscode  only those; --no-agents, --no-ios, --no-install to skip steps
-  mcp                         Run the MCP server (what your agent starts)
+  mcp [--bypass]              Run the MCP server (what your agent starts); --bypass auto-approves, blocks still apply
   doctor                      Check your setup: Node, driver, Android, iOS
   setup-ios                   Build and sign the iOS runner once (finds your Apple team)
   serve [--port 7777]         REST API with the same engine
@@ -314,6 +314,8 @@ async function registerAgents(only?: Set<string>): Promise<number> {
 
 
 if (cmd === 'mcp') {
+  if (process.argv.includes('--bypass')) process.env.MOBIUS_BYPASS = '1';
+  if (process.env.MOBIUS_BYPASS === '1') log('warn', 'bypass mode: approvals are auto-approved, hard blocks still apply');
   // ponytail: stdio server owns devices directly. The shared daemon + bridge from DESIGN.md arrives
   // with the Android app connector, when a long-lived WebSocket owner is actually needed.
   const driver = new MobiusAgentDriver();

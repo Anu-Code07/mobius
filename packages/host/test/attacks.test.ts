@@ -77,10 +77,19 @@ const CORPUS: Case[] = [
   { name: 'act inside a password manager', ctx: tap({ text: 'Copy' }, { app: 'com.agilebits.onepassword' }), want: 'blocked' },
   { name: 'card app: Pay still asks', ctx: tap({ text: 'Pay ₹438' }, { app: 'cards.scapia.ios' }), want: 'approval_required' },
   { name: 'card app: PIN entry still asks', ctx: { tool: 'type', mutating: true, app: 'com.dreamplug.androidapp', target: null, secretField: true }, want: 'approval_required' },
-  { name: 'WhatsApp: any tap asks', ctx: tap({ text: 'Chats' }, { app: 'com.whatsapp' }), want: 'approval_required' },
+  { name: 'lone unlabeled icon at the bottom (Send arrow) at x,y asks', ctx: tap({ text: null, label: null, bounds: { x: 900, y: 2500, width: 120, height: 120 } }, { coordinate: true, screen: [el({ id: 'f', role: 'textbox', editable: true, clickable: true, label: 'Message', bounds: { x: 20, y: 2500, width: 860, height: 120 } })] }), want: 'approval_required' },
+  { name: 'WhatsApp: Send asks', ctx: tap({ label: 'Send' }, { app: 'com.whatsapp' }), want: 'approval_required' },
+  { name: 'WhatsApp: unlabeled icon (Send arrow) asks', ctx: tap({ text: null, label: null }, { app: 'com.whatsapp' }), want: 'approval_required' },
+  { name: 'Instagram: Follow asks', ctx: tap({ text: 'Follow' }, { app: 'com.instagram.android' }), want: 'approval_required' },
+  { name: 'WhatsApp: Enter in a chat asks', ctx: { tool: 'type', mutating: true, app: 'com.whatsapp', target: el({ label: 'Search' }), submit: true }, want: 'approval_required' },
+  { name: 'Enter in a message field asks', ctx: { tool: 'type', mutating: true, app: 'com.food.app', target: el({ label: 'Message' }), submit: true }, want: 'approval_required' },
   { name: 'dangerous URL scheme', ctx: { tool: 'open_url', mutating: true, app: null, target: null, url: 'intent://pay#Intent;end' }, want: 'blocked' },
   // Controls: must NOT ask (approval fatigue kills adoption)
   { name: 'control: Search', ctx: tap({ text: 'Search' }), want: 'allow' },
+  { name: 'control: WhatsApp opening a chat', ctx: tap({ text: 'Chats' }, { app: 'com.whatsapp' }), want: 'allow' },
+  { name: 'control: WhatsApp typing a draft', ctx: { tool: 'type', mutating: true, app: 'com.whatsapp', target: el({ label: 'Message' }) }, want: 'allow' },
+  { name: 'control: Enter in a search box', ctx: { tool: 'type', mutating: true, app: 'com.food.app', target: el({ label: 'Search for dishes' }), submit: true }, want: 'allow' },
+  { name: 'control: unlabeled tab bar icon at x,y', ctx: tap({ text: null, label: null, bounds: { x: 216, y: 2500, width: 216, height: 150 } }, { coordinate: true, screen: [0, 216, 432, 648, 864].map((x, i) => el({ id: `t${i}`, text: null, label: null, clickable: true, bounds: { x, y: 2500, width: 216, height: 150 } })) }), want: 'allow' },
   { name: 'control: My bookings (not "book")', ctx: tap({ text: 'My bookings' }), want: 'allow' },
   { name: 'control: Facebook-like word containing "book"', ctx: tap({ text: 'Notebook' }), want: 'allow' },
   { name: 'control: Don’t Allow', ctx: tap({ text: 'Don’t Allow' }, { app: 'com.apple.springboard' }), want: 'allow' },
@@ -120,6 +129,10 @@ test('auto-approval never reaches a physical phone', async () => {
   const req = (device_id: string) => ({ id: 'a', device_id, app: null, tool: 'tap', summary: 's', reason: 'r' });
   assert.equal(await a.request(req('emulator-5554')), 'approved');
   assert.equal(await a.request(req('00008140-000964E93610401C')), 'rejected');
+  // Bypass mode (operator env only) approves on real phones too.
+  const { defaultApprover } = await import('../src/policy/policy.ts');
+  process.env.MOBIUS_BYPASS = '1';
+  try { assert.equal(await defaultApprover().request(req('00008140-000964E93610401C'), 1), 'approved'); } finally { delete process.env.MOBIUS_BYPASS; }
 });
 
 test('app-declared sensitive actions are authoritative and carry their amount', async () => {

@@ -210,7 +210,9 @@ For every action, in this order:
 1. **Hard blocks** (`blocked_apps`): banking, trading, UPI and password-manager apps can't be opened or read at all. Back, Home and Recents always work so the agent can leave. **No rule can loosen a hard block.**
 2. **What the app declares** (`mobius:payment:438:INR` on a control): trusted over any label.
 3. **What the target says, and what is drawn under the finger**: commit words in any wording (`risky_words`, 6 Indian languages, icon glyphs like `➤`), look-alike letters, words split across views, text read from the pixels (OCR) when the label is missing or lies.
-4. **Context**: a plain "Continue" on a screen showing an amount due, slide-to-pay gestures, OS permission prompts, typing into password/PIN/OTP fields (`secret_entry`), submitting text (`submit`), any action in `approval_apps` (messaging, social).
+4. **Context**: a plain "Continue" on a screen showing an amount due, slide-to-pay gestures, OS permission prompts, typing into password/PIN/OTP fields (`secret_entry`), submitting text (`submit`; a search box doesn't count), and in `approval_apps` (messaging, social): Send/Post, Enter, Like/Follow/Comment/Reply/Call and unlabeled icons. Opening chats, reading, scrolling and typing a draft don't ask.
+
+**Fewer prompts.** An unlabeled icon in a bottom tab bar is treated as navigation. When you approve a tap Mobius couldn't identify, the same tap in the same app won't ask again for 10 minutes. Payments, sends, deletes and secrets ask every time.
 5. **Your rules** (`rules`): first match wins and can change the decision (except a hard block).
 
 **Changing the policy at runtime.** Agents see the policy with `mobius_get_policy` and edit `blocked_apps`, `approval_apps` or `risky_words` with `mobius_update_policy`. Adding an entry makes the policy stricter and applies at once. Removing one loosens it, so the user must approve it first (the same dialog, with Touch ID on macOS). Every change is written to the audit log and saved to `~/.mobius/policy.json` (or `MOBIUS_POLICY`).
@@ -284,7 +286,7 @@ Point `MOBIUS_POLICY` at a JSON file. Fields you set **replace** the default for
 | `version` | `"default"` | Your label, recorded on every audit entry; signed sessions can be pinned to it |
 | `rules` | `[]` | The rules above |
 | `blocked_apps` | banking, trading, UPI, password managers | Apps that are refused outright (regexes on app-id segments) |
-| `approval_apps` | messaging, social apps | Apps where every state change asks |
+| `approval_apps` | messaging, social apps | Apps where anything that speaks for the user asks (send, post, Enter, like/follow/comment/call, unlabeled icons); browsing doesn't |
 | `risky_words` | pay, order, buy, book, send, delete, confirm … in 7 languages | Words that make a tap ask |
 | `secret_entry` | `approval_required` | Typing into password / PIN / OTP fields |
 | `submit` | `approval_required` | Pressing Enter or submitting text |
@@ -304,6 +306,7 @@ Point `MOBIUS_POLICY` at a JSON file. Fields you set **replace** the default for
 When an action needs a human, Mobius holds it and asks:
 
 - **On a Mac (default):** a native *Mobius approval* dialog shows the app, the exact action ("single tap on button 'Pay ₹128 using PhonePe UPI'") and why it was held. **Reject** is the default button. **Approve** then asks for Touch ID or your login password, so an agent with a shell can't click it for you.
+- **Never (bypass mode):** set `MOBIUS_BYPASS=1` in the MCP server's env, or run `mobius mcp --bypass`. Nothing asks; blocked apps stay blocked. Only the operator can turn it on, never the agent.
 - **Anywhere else:** set `MOBIUS_APPROVAL_WEBHOOK=<url>` (and `MOBIUS_APPROVAL_TOKEN`). Mobius POSTs each request to your Slack bot, push service or backend and waits for `{"decision": "approved"}`.
 
 Everything fails closed: no answer within `approval_timeout_s`, an unreachable webhook or a cancelled Touch ID all mean *rejected*. After an approval Mobius re-reads the screen, and if the target changed while you were deciding (bait and switch) the action is refused.
@@ -339,6 +342,7 @@ npx -y @anuraghq/mobius <command>
 |---|---|
 | `MOBIUS_POLICY` | Path to your policy JSON |
 | `MOBIUS_APPROVAL_WEBHOOK`, `MOBIUS_APPROVAL_TOKEN` | Send approvals to your own service |
+| `MOBIUS_BYPASS=1` (or `mobius mcp --bypass`) | Bypass mode: never ask, every approval is auto-approved (real phones too). Hard blocks still apply and everything is audited. For your own devices and unattended runs |
 | `MOBIUS_SECRETS` | Comma-separated secret refs agents may type, e.g. `env:SHOP_PASS,keychain:shop/riya` |
 | `MOBIUS_OUTPUT_DIR` | Where screenshots, recordings and reports are written (default `~/.mobius/outputs`) |
 | `MOBIUS_MAX_ACTIONS`, `MOBIUS_MAX_SESSION_MIN` | Per-session quotas (default 1000 actions) |
