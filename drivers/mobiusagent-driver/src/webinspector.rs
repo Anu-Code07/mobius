@@ -17,10 +17,13 @@ const SHIM: &str = "com.apple.webinspector.shim.remote";
 fn shim_port(ip: IpAddr) -> R<u16> {
     let cache = crate::ios::wda_home().join(format!("rsd-{}", ip.to_string().replace(':', "_")));
     let mut tried = vec![];
-    for p in [std::fs::read_to_string(&cache).ok().and_then(|s| s.trim().parse::<u16>().ok()), Some(RSD_PORT)].into_iter().flatten() {
+    // The phone refuses a new connection for a moment after the previous one closes: retry the cached port before scanning.
+    if let Some(p) = std::fs::read_to_string(&cache).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
         tried.push(p);
-        if let Ok(port) = rsd_lookup(ip, p) { return Ok(port); }
+        for i in 0..3 { if let Ok(port) = rsd_lookup(ip, p) { return Ok(port); } std::thread::sleep(Duration::from_millis(400 * (i + 1))); }
     }
+    tried.push(RSD_PORT);
+    if let Ok(port) = rsd_lookup(ip, RSD_PORT) { return Ok(port); }
     // Open ports on the phone's tunnel address, in parallel (refused connections return at once).
     let open: Vec<u16> = std::thread::scope(|sc| {
         let hs: Vec<_> = (49152u32..=65535).collect::<Vec<_>>().chunks(1024).map(|c| { let c = c.to_vec(); sc.spawn(move || {
@@ -49,8 +52,23 @@ fn rsd_lookup(ip: IpAddr, rsd: u16) -> R<u16> {
 struct Wir { s: TcpStream, conn: String, partial: Vec<u8> }
 
 impl Wir {
+    /// Connect, reusing the inspector's port from last time (it holds for the tunnel's life) and skipping discovery.
+    /// A call right after another can be refused for a moment, so retry briefly; rediscover the port if it moved.
     fn open(ip: IpAddr) -> R<Self> {
-        let port = shim_port(ip)?;
+        let cache = crate::ios::wda_home().join(format!("wir-{}", ip.to_string().replace(':', "_")));
+        let cached = std::fs::read_to_string(&cache).ok().and_then(|s| s.trim().parse::<u16>().ok());
+        let mut last = String::from("web inspector: not reachable");
+        for attempt in 0..4u64 {
+            let port = match cached { Some(p) if attempt < 3 => p, _ => { let p = shim_port(ip)?; let _ = std::fs::write(&cache, p.to_string()); p } };
+            match Self::connect(ip, port) {
+                Ok(w) => { if cached != Some(port) { let _ = std::fs::write(&cache, port.to_string()); } return Ok(w); }
+                Err(e) => { last = e; std::thread::sleep(Duration::from_millis(300 * (attempt + 1))); }
+            }
+        }
+        Err(last)
+    }
+
+    fn connect(ip: IpAddr, port: u16) -> R<Self> {
         let s = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(5)).map_err(|e| format!("web inspector: {e}"))?;
         s.set_read_timeout(Some(Duration::from_secs(10))).ok();
         let mut w = Wir { s, conn: uuid(), partial: vec![] };
@@ -178,6 +196,8 @@ impl Wir {
             if m["method"] == "Target.targetCreated" && target.is_none() { target = m["params"]["targetInfo"]["targetId"].as_str().map(String::from); continue; }
             let reply = if m["method"] == "Target.dispatchMessageFromTarget" { serde_json::from_str::<Value>(m["params"]["message"].as_str().unwrap_or("")).unwrap_or(Value::Null) } else { m };
             if reply["id"] != 1 { continue; }
+            // Detach from the page so the phone frees this inspector session (otherwise sessions pile up and it stops answering).
+            let _ = self.send("_rpc_forwardDidClose:", base(&[]));
             if reply["result"]["wasThrown"] == true || reply["result"]["exceptionDetails"].is_object() {
                 return Err(format!("js: {}", reply["result"]["result"]["description"].as_str().unwrap_or("exception")));
             }
