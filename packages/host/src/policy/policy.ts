@@ -527,6 +527,59 @@ export class WebhookApprover implements Approver {
   }
 }
 
+/**
+ * Approve from your phone: a push through ntfy (free app for iOS/Android; ntfy.sh or your own server) with Approve /
+ * Reject buttons. Each request gets its own random reply topic and nonce; the first matching answer wins, anything
+ * else (errors, timeouts) fails closed. ponytail: its strength is the topic's secrecy (anyone who can read the topic can
+ * answer). Upgrade path: your own ntfy server with an access token (MOBIUS_NTFY_URL + MOBIUS_NTFY_TOKEN).
+ */
+export class NtfyApprover implements Approver {
+  private readonly topic: string;
+  private readonly base: string;
+  private readonly token: string | undefined;
+  constructor(topic: string, base = 'https://ntfy.sh', token?: string) { this.topic = topic; this.base = base.replace(/\/$/, ''); this.token = token; }
+  async request(req: ApprovalRequest, timeoutS: number): Promise<ApprovalOutcome> {
+    const nonce = randomUUID();
+    const reply = `${this.topic}-r${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const auth: Record<string, string> = this.token ? { authorization: `Bearer ${this.token}` } : {};
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutS * 1000);
+    try {
+      const button = (label: string, answer: string) => ({ action: 'http', label, url: `${this.base}/${reply}`, method: 'POST', body: `${answer} ${nonce}`, headers: auth, clear: true });
+      const pub = await fetch(this.base, { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/json', ...auth },
+        body: JSON.stringify({ topic: this.topic, title: `Mobius: approve ${req.action_class ?? 'action'}?`, priority: 5, tags: ['warning'],
+          message: `${req.summary}\nWhy: ${req.reason}\n${req.app ?? ''} · ${req.device_id}`.slice(0, 1000), actions: [button('Approve', 'approve'), button('Reject', 'reject')] }) });
+      if (!pub.ok) return 'rejected';
+      // Poll the private reply topic (cached messages, so nothing is missed). Polling, not a long-lived stream: proxies
+      // and corporate networks often buffer streams until they close.
+      for (;;) {
+        const r = await fetch(`${this.base}/${reply}/json?poll=1&since=all`, { headers: auth, signal: ac.signal });
+        if (!r.ok) return 'rejected';
+        for (const line of (await r.text()).split('\n')) {
+          let ev: { event?: string; message?: string };
+          try { ev = JSON.parse(line); } catch { continue; }
+          if (ev.event !== 'message') continue;
+          if (ev.message === `approve ${nonce}`) return 'approved';
+          if (ev.message === `reject ${nonce}`) return 'rejected';
+        }
+        await new Promise((res, rej) => { const t = setTimeout(res, 1500); ac.signal.addEventListener('abort', () => { clearTimeout(t); rej(Object.assign(new Error('timeout'), { name: 'AbortError' })); }, { once: true }); });
+      }
+    } catch (e) {
+      return (e as Error).name === 'AbortError' ? 'expired' : 'rejected';
+    } finally {
+      clearTimeout(timer);
+      ac.abort();
+    }
+  }
+}
+
+/** The phone-approval topic: MOBIUS_APPROVAL_NTFY, else the one `mobius phone` saved. */
+export const ntfyTopicFile = () => join(mobiusHome(), 'ntfy-topic');
+export function ntfyTopic(): string | null {
+  if (process.env.MOBIUS_APPROVAL_NTFY) return process.env.MOBIUS_APPROVAL_NTFY;
+  try { return readFileSync(ntfyTopicFile(), 'utf8').trim() || null; } catch { return null; }
+}
+
 /** No human channel available: fail closed. */
 export class DenyApprover implements Approver {
   async request() { return 'rejected' as const; }
@@ -540,6 +593,8 @@ export function defaultApprover(): Approver {
   if (fixed === 'approved' || fixed === 'rejected' || fixed === 'expired') return new FixedApprover(fixed);
   const hook = process.env.MOBIUS_APPROVAL_WEBHOOK;
   if (hook) return new WebhookApprover(hook, process.env.MOBIUS_APPROVAL_TOKEN);
+  const topic = ntfyTopic();
+  if (topic) return new NtfyApprover(topic, process.env.MOBIUS_NTFY_URL, process.env.MOBIUS_NTFY_TOKEN);
   return process.platform === 'darwin' ? new MacDialogApprover(loadPolicy(policyFile()).approval_auth) : new DenyApprover();
 }
 

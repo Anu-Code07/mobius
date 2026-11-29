@@ -253,3 +253,38 @@ test('blind x,y taps are judged on the text drawn there (read by Mobius, not sup
   const blank = await call('tap', { x: 900, y: 2200 });
   assert.equal(blank.error?.code, 'APPROVAL_REJECTED', 'nothing readable at the point still asks');
 });
+
+test('phone approvals (ntfy): the tapped button decides; a forged or missing answer fails closed', async () => {
+  const { createServer } = await import('node:http');
+  const { NtfyApprover } = await import('../src/policy/policy.ts');
+  const cached = new Map<string, string[]>(); // topic -> messages, like ntfy's cache
+  let tap: 'Approve' | 'Reject' | 'forge' | null = 'Approve';
+  let published: any = null;
+  const srv = createServer((rq, rs) => {
+    let body = ''; rq.on('data', c => (body += c)); rq.on('end', () => {
+      const m = /^\/([\w-]+)\/json\?poll=1/.exec(rq.url ?? '');
+      if (rq.method === 'GET' && m) { rs.end((cached.get(m[1]!) ?? []).map(msg => JSON.stringify({ event: 'message', message: msg }) + '\n').join('')); return; }
+      if (rq.method === 'POST' && rq.url === '/') {
+        published = JSON.parse(body); rs.end('{}');
+        const a = published.actions.find((x: any) => x.label === tap);
+        const target = tap === 'forge' ? published.actions[0].url : a?.url;
+        const msg = tap === 'forge' ? 'approve not-the-nonce' : a?.body;
+        if (target) setTimeout(() => { const t = new URL(target).pathname.slice(1); cached.set(t, [...(cached.get(t) ?? []), msg]); }, 20);
+        return;
+      }
+      rs.writeHead(404).end();
+    });
+  });
+  await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  const a = new NtfyApprover('mobius-test-topic', base);
+  const req = { id: 'a1', device_id: '00008140-000964E93610401C', app: 'in.swiggy', tool: 'tap', summary: 'tap "Pay ₹438"', reason: 'payment', action_class: 'payment' as const };
+  assert.equal(await a.request(req, 5), 'approved');
+  assert.match(published.message, /Pay ₹438/);
+  assert.equal(published.topic, 'mobius-test-topic');
+  tap = 'Reject'; assert.equal(await a.request(req, 5), 'rejected');
+  tap = 'forge'; assert.equal(await a.request(req, 2), 'expired', 'a wrong nonce is ignored');
+  tap = null; assert.equal(await a.request(req, 2), 'expired');
+  srv.closeAllConnections(); srv.close();
+  assert.equal(await new NtfyApprover('t', base).request(req, 2), 'rejected', 'server down: fail closed');
+});

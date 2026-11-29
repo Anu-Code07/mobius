@@ -53,7 +53,7 @@ function iosNotes(): string[] {
     default: return [];
   }
 }
-import { defaultApprover, loadPolicy, Policy, policyFile } from './policy/policy.ts';
+import { defaultApprover, loadPolicy, NtfyApprover, ntfyTopicFile, Policy, policyFile } from './policy/policy.ts';
 import { writeFileSync, rmSync } from 'node:fs';
 import { killSwitchPath, revokedPath } from './infrastructure/plane.ts';
 import { mobiusHome } from './observability/audit.ts';
@@ -78,6 +78,7 @@ Usage: npx -y @anuraghq/mobius <command>
   doctor                      Check your setup: Node, driver, Android, iOS
   setup-ios                   Build and sign the iOS runner once (finds your Apple team)
   serve [--port 7777]         REST API with the same engine
+  phone [off]                 Approve actions from your phone (ntfy push with Approve / Reject)
   stop | resume               Kill switch: refuse, or allow again, every agent action
   audit verify | export       Check or print the signed audit log
   session issue | revoke      Signed agent sessions
@@ -395,6 +396,16 @@ if (cmd === 'mcp') {
 } else if (cmd === 'setup-ios') {
   // One-time iOS setup: build, patch, sign and install the Mobius Agent runner with your Apple developer team.
   process.exit(await setupIos());
+} else if (cmd === 'phone') {
+  // Approvals on your phone through ntfy: a random topic only your phone subscribes to, then one test approval.
+  if (process.argv[3] === 'off') { rmSync(ntfyTopicFile(), { force: true }); say('Phone approvals off: approvals go back to the Mac dialog.'); process.exit(0); }
+  const base = (process.env.MOBIUS_NTFY_URL ?? 'https://ntfy.sh').replace(/\/$/, '');
+  const topic = existsSync(ntfyTopicFile()) ? readFileSync(ntfyTopicFile(), 'utf8').trim() : `mobius-${randomBytes(18).toString('base64url')}`;
+  writeFileSync(ntfyTopicFile(), topic + '\n', { mode: 0o600 });
+  say(`Approve Mobius actions from your phone:\n\n  1. Install the free "ntfy" app (App Store / Google Play).\n  2. Subscribe to this topic (keep it secret: anyone with it can answer):\n\n       ${topic}${base !== 'https://ntfy.sh' ? `\n       on server ${base}` : ''}\n\n     or open ${base}/${topic} on the phone.\n  3. Restart your agent so Mobius picks it up.\n\nSending a test approval now; tap Approve on the phone (2 minutes)...`);
+  const r = await new NtfyApprover(topic, base, process.env.MOBIUS_NTFY_TOKEN).request({ id: 'test', device_id: 'test', app: null, tool: 'test', summary: 'Test from `mobius phone`: tap Approve', reason: 'checking phone approvals work' }, 120);
+  say(r === 'approved' ? '✓ Phone approvals work. `mobius phone off` switches back to the Mac dialog.' : `✗ No approval received (${r}). Check the subscription, then run \`mobius phone\` again.`);
+  process.exit(r === 'approved' ? 0 : 1);
 } else if (cmd === 'stop') {
   // Kill switch: every running Mobius refuses state-changing actions until `mobius resume`.
   writeFileSync(killSwitchPath(), new Date().toISOString());

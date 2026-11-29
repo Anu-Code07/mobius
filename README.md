@@ -308,6 +308,7 @@ Point `MOBIUS_POLICY` at a JSON file. Fields you set **replace** the default for
 When an action needs a human, Mobius holds it and asks:
 
 - **On a Mac (default):** a native *Mobius approval* dialog shows the app, the exact action ("single tap on button 'Pay ₹128 using PhonePe UPI'") and why it was held. **Reject** is the default button. **Approve** then asks for Touch ID or your login password, so an agent with a shell can't click it for you.
+- **On your phone:** run `npx -y @anuraghq/mobius phone`, install the free ntfy app and subscribe to the topic it prints. Each approval arrives as a push with **Approve** / **Reject** buttons, so you can step away while the agent works. Each request uses its own reply channel and one-time code, and no answer means no. Anyone who knows the topic can answer, so keep it secret. Approval text goes through ntfy.sh unless you run your own server (`MOBIUS_NTFY_URL`, `MOBIUS_NTFY_TOKEN`). `mobius phone off` switches back to the Mac dialog.
 - **Never (bypass mode):** set `MOBIUS_BYPASS=1` in the MCP server's env, or run `mobius mcp --bypass`. Nothing asks; blocked apps stay blocked. Only the operator can turn it on, never the agent.
 - **Anywhere else:** set `MOBIUS_APPROVAL_WEBHOOK=<url>` (and `MOBIUS_APPROVAL_TOKEN`). Mobius POSTs each request to your Slack bot, push service or backend and waits for `{"decision": "approved"}`.
 
@@ -345,6 +346,7 @@ npx -y @anuraghq/mobius <command>
 | `MOBIUS_POLICY` | Path to your policy JSON |
 | `MOBIUS_APPROVAL_WEBHOOK`, `MOBIUS_APPROVAL_TOKEN` | Send approvals to your own service |
 | `MOBIUS_BYPASS=1` (or `mobius mcp --bypass`) | Bypass mode: never ask, every approval is auto-approved (real phones too). Hard blocks still apply and everything is audited. For your own devices and unattended runs |
+| `MOBIUS_APPROVAL_NTFY`, `MOBIUS_NTFY_URL`, `MOBIUS_NTFY_TOKEN` | Phone approvals through ntfy (set up by `mobius phone`) |
 | `MOBIUS_SECRETS` | Comma-separated secret refs agents may type, e.g. `env:SHOP_PASS,keychain:shop/riya` |
 | `MOBIUS_OUTPUT_DIR` | Where screenshots, recordings and reports are written (default `~/.mobius/outputs`) |
 | `MOBIUS_MAX_ACTIONS`, `MOBIUS_MAX_SESSION_MIN` | Per-session quotas (default 1000 actions) |
