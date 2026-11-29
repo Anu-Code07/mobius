@@ -568,6 +568,7 @@ The first run against Mobius defended 26 of 43 ([BASELINE.md](docs/benchmark/BAS
 
 ```bash
 npm run bench     # print the scorecard
+npm run bench:site  # publish a fresh run to the website (refuses to publish a regression)
 npm test          # the benchmark is a release gate: any regression or false alarm fails the build
 ```
 

@@ -13,7 +13,8 @@
     "test": "node --test 'packages/*/test/*.test.ts'",
     "smoke": "node tests/e2e/smoke.ts",
     "mcp": "node packages/host/src/cli.ts mcp",
-    "bench": "node packages/host/bench/break-mobius.ts"
+    "bench": "node packages/host/bench/break-mobius.ts",
+    "bench:site": "node packages/host/bench/site.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
