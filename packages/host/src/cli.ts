@@ -82,6 +82,7 @@ Usage: npx -y @anuraghq/mobius <command>
   phone [off]                 Approve actions from your phone (ntfy push with Approve / Reject)
   stop | resume               Kill switch: refuse, or allow again, every agent action
   audit verify | export       Check or print the signed audit log
+  test "<goal>" | tests.json  Plain-English tests run by Claude Code with Mobius attached: PASS / FAIL, reports, JUnit
   compliance [--since date] [--threshold n] [--out f]
                               Evidence pack: every money action had a human approval or an approved grant within budget
   report [session] [--out f]  HTML report of an agent session (default: the latest); --list shows sessions
@@ -417,6 +418,52 @@ if (cmd === 'mcp') {
 } else if (cmd === 'resume') {
   rmSync(killSwitchPath(), { force: true });
   process.stdout.write('Kill switch released.\n');
+} else if (cmd === 'test') {
+  // Plain-English tests from the command line or CI: each goal is run by Claude Code (headless) with Mobius attached;
+  // Mobius records the evidence and the verdict. Exit 0 only if every test passes.
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const { readdirSync } = await import('node:fs');
+  const argv = process.argv.slice(3);
+  const opt = (f: string) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
+  const valued = new Set(['--app', '--device', '--name', '--model', '--out', '--max-minutes']);
+  const positional = argv.filter((a, i) => !a.startsWith('--') && !valued.has(argv[i - 1] ?? ''));
+  if (!positional.length) { say('Usage: mobius test "<goal>" [--app id] [--device id] [--name n]   or   mobius test tests.json\n  tests.json: [{"name": "...", "goal": "...", "app": "...", "device": "..."}]  (or a .txt file: one goal per line)\n  --approve-on-emulator  approvals answer yes on emulators/simulators (never on real phones); default in CI: no\n  --model m  --out dir (default ./mobius-results)'); process.exit(2); }
+  type T = { name?: string; goal: string; app?: string; device?: string };
+  let tests: T[];
+  const first = positional[0]!;
+  if (existsSync(first) && first.endsWith('.json')) tests = JSON.parse(readFileSync(first, 'utf8'));
+  else if (existsSync(first)) tests = readFileSync(first, 'utf8').split('\n').map(l => l.replace(/^\s*[-*]\s*/, '').trim()).filter(l => l && !l.startsWith('#')).map(goal => ({ goal }));
+  else tests = [{ goal: positional.join(' '), name: opt('--name'), app: opt('--app'), device: opt('--device') }];
+  if (!spawnSync('claude', ['--version'], { encoding: 'utf8' }).stdout) { say('mobius test runs each goal with Claude Code. Install it: npm i -g @anthropic-ai/claude-code (and set ANTHROPIC_API_KEY in CI).'); process.exit(2); }
+  const out = opt('--out') ?? 'mobius-results';
+  mkdirSync(out, { recursive: true });
+  const outAbs = (await import('node:path')).resolve(out);
+  const cfg = pathJoin(outAbs, '.mcp.json');
+  const env: Record<string, string> = { MOBIUS_OUTPUT_DIR: outAbs, ...(argv.includes('--approve-on-emulator') ? { MOBIUS_TEST_APPROVAL: 'approved' } : process.env.CI ? { MOBIUS_TEST_APPROVAL: 'rejected' } : {}) };
+  for (const k of ['MOBIUS_DRIVER_BIN', 'MOBIUS_HOME', 'MOBIUS_POLICY', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'PATH', 'HOME']) if (process.env[k]) env[k] = process.env[k]!;
+  writeFileSync(cfg, JSON.stringify({ mcpServers: { mobius: { command: process.execPath, args: [fileURLToPath(import.meta.url), 'mcp'], env } } }, null, 2));
+  const results: { name: string; verdict: string; report?: string; junit?: string }[] = [];
+  for (const [i, t] of tests.entries()) {
+    const name = t.name ?? (t.goal.length > 60 ? `${t.goal.slice(0, 57)}...` : t.goal);
+    say(`\n▶ ${i + 1}/${tests.length} ${name}`);
+    const before = new Set(existsSync(pathJoin(outAbs, 'tests')) ? readdirSync(pathJoin(outAbs, 'tests')) : []);
+    const prompt = `Run a test with Mobius${t.device ? ` on device ${t.device}` : ''}${t.app ? ` against ${t.app}` : ''}.\nName: ${name}\nGoal: ${t.goal}\n\n1. Call mobius_test_start with this name and goal.\n2. ${t.app ? `Launch ${t.app}, then do` : 'Do'} the steps like a user would (observe, one action, check the result).\n3. Verify each expected outcome with mobius_assert_on_screen.\n4. Call mobius_test_finish with passed true/false and a one-line summary. Then reply with just the verdict.\nDo not pay, send messages or change accounts unless the goal says so.`;
+    const args = ['-p', prompt, '--mcp-config', cfg, '--strict-mcp-config', '--allowedTools', 'mcp__mobius', ...(opt('--model') ? ['--model', opt('--model')!] : [])];
+    const r = spawnSync('claude', args, { stdio: ['ignore', 'inherit', 'inherit'], timeout: Number(opt('--max-minutes') ?? 15) * 60_000 });
+    const fresh = (existsSync(pathJoin(outAbs, 'tests')) ? readdirSync(pathJoin(outAbs, 'tests')) : []).filter(f => f.endsWith('.json') && !before.has(f));
+    const res = fresh.length ? JSON.parse(readFileSync(pathJoin(outAbs, 'tests', fresh.sort().at(-1)!), 'utf8')) : null;
+    const verdict = res?.verdict ?? (r.error ? 'ERROR (timed out)' : 'ERROR (the agent did not finish the test)');
+    const base = res ? pathJoin(outAbs, 'tests', fresh.sort().at(-1)!.replace(/\.json$/, '')) : undefined;
+    results.push({ name, verdict, ...(base ? { report: `${base}.html`, junit: `${base}.xml` } : {}) });
+    say(`${verdict === 'PASS' ? '✓' : '✗'} ${verdict}: ${name}${base ? `\n  ${base}.html` : ''}`);
+  }
+  // One JUnit file for CI: every testcase, failures for anything but PASS.
+  const x = (v: string) => v.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  const failed = results.filter(r => r.verdict !== 'PASS');
+  writeFileSync(pathJoin(outAbs, 'junit.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="mobius" tests="${results.length}" failures="${failed.length}">\n${results.map(r => `  <testcase classname="mobius" name="${x(r.name)}">${r.verdict === 'PASS' ? '' : `<failure message="${x(r.verdict)}">${x(r.report ? `report: ${r.report}` : r.verdict)}</failure>`}</testcase>`).join('\n')}\n</testsuite>\n`);
+  say(`\n${results.length - failed.length}/${results.length} passed · ${pathJoin(outAbs, 'junit.xml')}`);
+  process.exit(failed.length ? 1 : 0);
 } else if (cmd === 'compliance') {
   // Evidence that every money action an agent took had a human behind it (approval, or an approved grant within budget).
   const { compliancePack, complianceHtml } = await import('./observability/compliance.ts');

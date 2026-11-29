@@ -1,0 +1,70 @@
+name: Mobius plain-English mobile tests
+description: Run plain-English tests on an Android emulator with Mobius (policy, approvals, audit) and Claude Code. PASS / FAIL with HTML reports and JUnit.
+branding: { icon: smartphone, color: purple }
+inputs:
+  tests:
+    description: 'A goal ("Log in with the demo account and reach Home"), or a path to tests.json / a .txt file with one goal per line'
+    required: true
+  apk:
+    description: Path to the .apk to install before testing
+    required: false
+  app-id:
+    description: Package id of the app under test (e.g. com.example.app)
+    required: false
+  anthropic-api-key:
+    description: API key for Claude Code (pass a secret)
+    required: true
+  api-level:
+    description: Android API level of the emulator
+    default: '34'
+  approve-on-emulator:
+    description: 'true = steps that need approval answer yes on the emulator (never on real phones). Default: they are refused.'
+    default: 'false'
+  model:
+    description: Claude model for the test agent (optional)
+    required: false
+  mobius-ref:
+    description: Mobius git ref to build the device driver from
+    default: main
+outputs:
+  results:
+    description: Folder with reports and junit.xml
+    value: mobius-results
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with: { node-version: '22' }
+    - name: Build the Mobius device driver (Linux)
+      shell: bash
+      run: |
+        git clone --depth 1 --branch "${{ inputs.mobius-ref }}" https://github.com/Anu-Code07/mobius "$RUNNER_TEMP/mobius"
+        cargo build --release --manifest-path "$RUNNER_TEMP/mobius/drivers/mobiusagent-driver/Cargo.toml"
+        echo "MOBIUS_DRIVER_BIN=$RUNNER_TEMP/mobius/drivers/mobiusagent-driver/target/release/mobiusagent-driver" >> "$GITHUB_ENV"
+    - name: Install Mobius and Claude Code
+      shell: bash
+      run: npm i -g @anuraghq/mobius@latest @anthropic-ai/claude-code
+    - name: Enable KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+    - name: Run tests on an emulator
+      uses: reactivecircus/android-emulator-runner@v2
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        MOBIUS_TESTS: ${{ inputs.tests }}
+        MOBIUS_APK: ${{ inputs.apk }}
+        MOBIUS_APP_ID: ${{ inputs.app-id }}
+        MOBIUS_MODEL: ${{ inputs.model }}
+        MOBIUS_APPROVE: ${{ inputs.approve-on-emulator }}
+      with:
+        api-level: ${{ inputs.api-level }}
+        arch: x86_64
+        target: google_apis
+        disable-animations: true
+        script: bash "${{ github.action_path }}/scripts/ci-test.sh"
+    - name: Upload reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with: { name: mobius-results, path: mobius-results }

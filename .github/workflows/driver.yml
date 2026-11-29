@@ -1,0 +1,14 @@
+name: Driver builds
+on:
+  push:
+    branches: [main]
+    paths: ['drivers/mobiusagent-driver/**', '.github/workflows/driver.yml']
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --manifest-path drivers/mobiusagent-driver/Cargo.toml
+      - run: cargo test --release --manifest-path drivers/mobiusagent-driver/Cargo.toml
