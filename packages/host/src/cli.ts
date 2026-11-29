@@ -82,6 +82,8 @@ Usage: npx -y @anuraghq/mobius <command>
   phone [off]                 Approve actions from your phone (ntfy push with Approve / Reject)
   stop | resume               Kill switch: refuse, or allow again, every agent action
   audit verify | export       Check or print the signed audit log
+  compliance [--since date] [--threshold n] [--out f]
+                              Evidence pack: every money action had a human approval or an approved grant within budget
   report [session] [--out f]  HTML report of an agent session (default: the latest); --list shows sessions
   session issue | revoke      Signed agent sessions
   keys [--all] | keys rotate  The install's signing key
@@ -415,6 +417,18 @@ if (cmd === 'mcp') {
 } else if (cmd === 'resume') {
   rmSync(killSwitchPath(), { force: true });
   process.stdout.write('Kill switch released.\n');
+} else if (cmd === 'compliance') {
+  // Evidence that every money action an agent took had a human behind it (approval, or an approved grant within budget).
+  const { compliancePack, complianceHtml } = await import('./observability/compliance.ts');
+  const arg = (f: string) => { const i = process.argv.indexOf(f); return i > 0 ? process.argv[i + 1] : undefined; };
+  const pack = compliancePack(new AuditLog(), { since: arg('--since'), threshold: arg('--threshold') ? Number(arg('--threshold')) : undefined });
+  const base = arg('--out') ?? pathJoin(mobiusHome(), 'outputs', `compliance-${pack.generated.slice(0, 10)}`);
+  mkdirSync(pathDirname(base), { recursive: true });
+  writeFileSync(`${base}.html`, complianceHtml(pack), { mode: 0o600 });
+  writeFileSync(`${base}.json`, JSON.stringify(pack, null, 2), { mode: 0o600 });
+  const t = pack.totals;
+  say(`${t.money_actions} money actions: ${t.human_approved} approved by a human, ${t.by_grant} inside approved grants, ${t.by_rule} by your policy rules, ${t.exceptions} exceptions, ${t.refused_or_blocked} refused/blocked. Log ${pack.log_verified ? 'verified' : 'FAILED verification'}.\n${base}.html\n${base}.json`);
+  process.exit(t.exceptions || !pack.log_verified ? 1 : 0);
 } else if (cmd === 'report') {
   // Shareable HTML report of one agent session (default: the latest) from the signed audit log.
   const { sessionReport } = await import('./observability/report.ts');

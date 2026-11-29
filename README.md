@@ -333,6 +333,7 @@ npx -y @anuraghq/mobius <command>
 | `stop` / `resume` | Kill switch: refuse every agent action on this machine, or allow them again |
 | `audit verify` | Check the audit log's hash chain and signatures |
 | `audit export` | Print the audit log as JSONL |
+| `compliance [--since date] [--threshold n] [--out file]` | Evidence pack (HTML + JSON) that every payment or booking an agent made had a human behind it: approved one by one, inside a task grant you approved and within its budget, or allowed by a rule you wrote. Above `--threshold`, anything without a human is flagged as an exception. Each row carries its signed audit hash; exits non-zero on exceptions, so it can gate CI |
 | `report [session] [--out file]` | A shareable HTML report of one agent session (default: the latest): every action, what needed you, what was refused or blocked, money involved, and whether the log verifies. `--list` shows sessions. Agents can write one with `mobius_session_report` |
 | `phone [off]` | Approve actions from your phone (ntfy push with Approve / Reject) |
 | `session issue --agent <name> [--ttl 8h] [--policy-version v3]` | Mint a signed session token for an agent |

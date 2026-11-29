@@ -104,6 +104,10 @@ export class AuditLog {
   sessions(): { session_id: string; started: string; actions: number }[] {
     return this.db.prepare('SELECT session_id, MIN(ts) AS started, COUNT(*) AS actions FROM actions WHERE session_id IS NOT NULL GROUP BY session_id ORDER BY MIN(rowid) DESC').all() as any[];
   }
+  /** Every row at or after `since` (ISO time), oldest first. */
+  rowsSince(since = '') {
+    return this.db.prepare('SELECT * FROM actions WHERE ts >= ? ORDER BY rowid').all(since);
+  }
   /** One session's rows, oldest first. */
   sessionRows(sid: string) {
     return this.db.prepare('SELECT * FROM actions WHERE session_id = ? ORDER BY rowid').all(sid);

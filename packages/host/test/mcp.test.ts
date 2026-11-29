@@ -389,3 +389,23 @@ test('plain-English tests: PASS needs the agent\'s word AND passing screen check
   assert.match(fs.readFileSync(inc.junit, 'utf8'), /failures="1"/);
   delete process.env.MOBIUS_OUTPUT_DIR;
 });
+
+test('compliance pack: money actions are evidenced by a human approval or an approved grant; anything else is an exception', async () => {
+  const { compliancePack, complianceHtml } = await import('../src/observability/compliance.ts');
+  const { call, audit, mobius } = await setup('approved');
+  const pay = async () => { const o = await call('observe'); return call('tap', { element_id: o.elements.find((e: any) => /Pay now/.test(e.text)).id }); };
+  await pay();                                                                      // approved by a human
+  await call('mobius_request_grant', { goal: 'Buy it', apps: ['fake'], allow: ['payment'], max_amount: 600, minutes: 5 });
+  await pay();                                                                      // inside the grant
+  mobius.policy.config.rules.push({ id: 'allow-small', effect: 'allow', action_class: ['payment'], max_amount: 10_000 });
+  mobius.plane.grants = [];
+  await pay();                                                                      // a policy rule let it through without a human
+  const p = compliancePack(audit);
+  assert.deepEqual([p.totals.human_approved, p.totals.by_grant, p.totals.by_rule, p.totals.exceptions], [1, 1, 1, 0], 'your own rule is listed, not an exception');
+  const strict = compliancePack(audit, { threshold: 100 });
+  assert.equal(strict.totals.exceptions, 1, 'above the threshold, a rule without a human is an exception');
+  assert.match(strict.evidence.find(e => e.control === 'exception')!.detail, /allow-small/);
+  const p2 = strict;
+  assert.ok(p.evidence.every(e => e.hash && e.sig), 'each row carries its signed hash');
+  assert.match(complianceHtml(p2), /1 exception/);
+});
