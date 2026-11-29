@@ -112,6 +112,8 @@ export interface PolicyContext {
   screen?: Element[];
   /** Every element under the tap point (an overlay may sit on top of the real button). */
   under?: Element[];
+  /** call_app_function: the function id the app declared (Android AppFunctions). */
+  appFunction?: string;
 }
 
 // Look-alike letters (Greek / Cyrillic) that spoof Latin words, mapped back; invisible characters removed.
@@ -341,6 +343,16 @@ export class Policy {
       if (t && ctx.tool === 'tap' && moneyOnScreen(ctx.screen) && (PROCEED.test(words) || AMOUNT.test(words))) {
         return out('approval_required', `"${words.trim().slice(0, 40)}" on a screen showing an amount due`, 'payment');
       }
+    }
+    // An app's own declared function (Android AppFunctions): reads go through; anything else changes state, so it asks
+    // unless a rule or a task grant covers it. Named like code (createOrder, sendMessage), so split before reading.
+    if (ctx.tool === 'call_app_function') {
+      const name = (ctx.appFunction ?? '').split(/[#.]/).pop() ?? '';
+      const w = readable(name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_$]/g, ' ')).trim();
+      const hit = this.risky.exec(w);
+      if (hit) return out('approval_required', `app function "${name}" looks consequential ("${hit[2]}")`, classify(hit[2]!));
+      if (/^(get|list|search|find|read|query|fetch|lookup|look up|show|check|is|has|count|view)\b/i.test(w)) return out('allow', `app function "${name}" only reads`);
+      return out('approval_required', `app function "${name}" may change something in ${ctx.targetApp ?? 'the app'}`, classify(w));
     }
     // App lifecycle: wiping or removing an app loses the user's data; installing adds code.
     if (ctx.tool === 'uninstall_app' || ctx.tool === 'clear_app_data') return out('approval_required', `${ctx.tool === 'uninstall_app' ? 'uninstalling' : 'clearing all data of'} ${ctx.targetApp ?? 'an app'}`, 'delete');

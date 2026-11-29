@@ -18,14 +18,15 @@ mobiusagent-driver perf_report --app com.example --seconds 60 --output perf.html
 | **Input** | `tap` (x,y or `@ref`; single/long/double), `tap_text` (falls back to OCR), `swipe`, `pinch`, `text` (any language), `fill`, `key`, `keys` (combos, volume, power), `hide_keyboard` |
 | **Apps** | `apps`, `launch`, `terminate`, `install`, `uninstall`, `clear_data`, `app_path`, `url`, `deeplink` (open and verify) |
 | **Quality** | `perf_report` (launch, CPU, memory + trend, threads, FPS/jank, battery, crashes, budgets, HTML), `perf`, `a11y_audit`, `visual_check` (baseline + diff image), `bug_report` (HTML), `watch_crashes`, `crashes`, `crash`, `logs` |
-| **Device state** | `dark_mode`, `font_scale`, `app_locale`, `battery`, `network` (speed, airplane), `permission`, `settings`, `orientation`, `location`, `gps_route`, `biometric`, `clipboard` |
+| **Device state** | `dark_mode`, `font_scale`, `app_locale`, `battery`, `network` (speed, airplane), `permission`, `settings`, `orientation`, `location`, `gps_route`, `biometric`, `clipboard` (real iPhones too) |
+| **App functions** (Android 16+) | `app_functions`, `app_function_call`: actions apps declare for AI agents, through `cmd app_function` |
 | **Files & media** | `fs_ls`, `fs_pull`, `fs_push` (device storage and app sandboxes/containers), `record_start` / `record_stop` (MP4), `flow_record_start` / `flow_record_stop` / `replay` |
 | **Web** | `webviews`, `webview_dom`, `webview_eval` (Chrome DevTools protocol) |
 | **Devices** | `devices`, `boot` (emulator / simulator), `shutdown`, `reboot`, `push_notification` (simulators), `notifications` |
 
 **Platform notes:**
 - iOS has no system-settings, font-scale or flow-recording interface, so those commands are Android-only. Biometrics and push notifications need an emulator or simulator.
-- WebView inspection on iOS is not supported yet.
+- WebView inspection on iPhone uses Safari's Web Inspector through the CoreDevice tunnel; it needs Web Inspector turned on in Safari's settings, and app WebViews appear only if the app makes them inspectable. The first call finds the phone's service port by scanning (about a minute); later calls use the cached port.
 
 ## Speed
 

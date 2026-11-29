@@ -79,16 +79,16 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
   };
 
   /** A driver operation beyond the core set, through the same pipeline (gate + audit) as every other action. */
-  const extra = async (dev: string, tool: string, op: string, args: Record<string, unknown>, opts: { mutating: boolean; targetApp?: string | undefined; describe: string; secretField?: boolean; targetId?: string; submit?: boolean }) => {
+  const extra = async (dev: string, tool: string, op: string, args: Record<string, unknown>, opts: { mutating: boolean; targetApp?: string | undefined; describe: string; secretField?: boolean; targetId?: string; submit?: boolean; appFunction?: string }) => {
     const s = await mobius.session(dev);
     const ext = s.connector.extra?.bind(s.connector);
     if (!ext) throw new MobiusError('UNSUPPORTED_CAPABILITY', `${tool} needs the Mobius driver (this device uses ${(await s.connector.info()).connector})`);
     let data: any;
     // Reads pass the gate too: a blocked (finance/credential) app in front, or named as the target, is refused, and the
     // kill switch and the agent's session apply. Approvals only ever come from state changes.
-    const r = await s.run(tool, { ...args, text: undefined, set: undefined, js: undefined }, async () => { data = await ext(op, args); return opts.describe; }, {
+    const r = await s.run(tool, { ...args, text: undefined, set: undefined, js: undefined, ...(args.parameters ? { parameters: Object.keys(args.parameters as object) } : {}) }, async () => { data = await ext(op, args); return opts.describe; }, {
       timeoutMs: extraTimeoutMs(op, args) + 5_000,
-      guard: { ctx: { tool, mutating: opts.mutating, ...(opts.targetApp ? { targetApp: opts.targetApp } : {}), ...(opts.secretField ? { secretField: true } : {}), ...(opts.submit ? { submit: true } : {}) },
+      guard: { ctx: { tool, mutating: opts.mutating, ...(opts.targetApp ? { targetApp: opts.targetApp } : {}), ...(opts.secretField ? { secretField: true } : {}), ...(opts.submit ? { submit: true } : {}), ...(opts.appFunction ? { appFunction: opts.appFunction } : {}) },
         ...(opts.targetId ? { targetId: opts.targetId } : {}), describe: () => opts.describe },
     });
     return { r, data };
@@ -417,7 +417,28 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
     { keys: z.string().min(1) }, 'keys', a => ({ keys: a.keys }), { mutating: true, submit: a => String(a.keys).split('+').some(k => SUBMIT_KEY.test(k.trim())) });
   drv('pinch', 'Pinch', 'Two-finger pinch at x,y: scale > 1 zooms in, < 1 zooms out.', { x: z.number(), y: z.number(), scale: z.number().min(0.1).max(10) }, 'pinch', a => ({ x: a.x, y: a.y, scale: a.scale }), { mutating: true });
 
-  drv('list_webviews', 'List Web Views', 'Web pages inside apps (Chrome and debuggable WebViews) on Android.', {}, 'webviews', () => ({}), { readOnly: true });
+  drv('list_webviews', 'List Web Views', 'Web pages inside apps: on Android, Chrome and debuggable WebViews; on iPhone, Safari tabs and inspectable WebViews (needs Safari › Advanced › Web Inspector on the phone).', {}, 'webviews', () => ({}), { readOnly: true });
+
+  // Android AppFunctions: actions an app declares for AI agents. Calling one goes through the same policy as a tap:
+  // read-only functions (get/list/search...) go through, anything else asks unless a rule or task grant covers it.
+  tool('list_app_functions', 'List App Functions', 'Actions apps on the phone declare for AI agents (Android 16+ AppFunctions), with their parameters. Calling one is faster and more reliable than tapping through the UI.',
+    { device: z.string().optional(), app: z.string().optional() },
+    async ({ device, app }: { device?: string; app?: string }) => {
+      const dev = device ?? (await mobius.session()).connector.deviceId;
+      const { r, data } = await extra(dev, 'list_app_functions', 'app_functions', app ? { app } : {}, { mutating: false, describe: 'Listed app functions' });
+      if (!r.ok) return actionOut(r);
+      const s = await mobius.session(dev);
+      return json({ functions: (data?.functions ?? []).filter((f: any) => !s.isBlockedApp(f.app)) });
+    }, true);
+  tool('call_app_function', 'Call App Function', "Call an action an app declares for AI agents (from mobius_list_app_functions). Reads go through; actions that change something ask the user unless a task grant covers them.",
+    { device: z.string().optional(), app: z.string().min(3), function: z.string().min(1).max(300), parameters: z.record(z.string(), z.unknown()).default({}) },
+    async ({ device, app, function: fn, parameters }: { device?: string; app: string; function: string; parameters: Record<string, unknown> }) => {
+      const dev = device ?? (await mobius.session()).connector.deviceId;
+      const { r, data } = await extra(dev, 'call_app_function', 'app_function_call', { app, function: fn, parameters },
+        { mutating: true, targetApp: app, appFunction: fn, describe: `Call ${app} › ${fn.split(/[#.]/).pop()} ${JSON.stringify(parameters).slice(0, 200)}` });
+      if (!r.ok) return actionOut(r);
+      return json(scrubDeep(data));
+    });
   drv('webview_dom', 'Web View DOM', 'The HTML of a web page inside an app (secrets masked).', { socket: z.string(), id: z.string().optional(), max_chars: z.number().int().optional() },
     'webview_dom', a => ({ socket: a.socket, ...(a.id ? { id: a.id } : {}), ...(a.max_chars ? { max_chars: a.max_chars } : {}) }), { readOnly: true, scrub: true });
   drv('webview_eval', 'Run JavaScript In Web View', "Run JavaScript in a web page inside an app. It can do anything a user can, so it needs the user's approval.",

@@ -585,7 +585,7 @@ npm test          # the benchmark is a release gate: any regression or false ala
 
 ### `mobius_*` tools: the full device toolkit, with safety built in
 
-75 tools for driving, testing and inspecting apps. Every call goes through Mobius's policy gate, approvals and audit. Tools that can act, authenticate or capture beyond the screen need your approval; tools that read text return it masked. Set `MOBIUS_MOBILE_ALIASES=1` to also register the core tools under `mobile_*` names.
+81 tools for driving, testing and inspecting apps. Every call goes through Mobius's policy gate, approvals and audit. Tools that can act, authenticate or capture beyond the screen need your approval; tools that read text return it masked. Set `MOBIUS_MOBILE_ALIASES=1` to also register the core tools under `mobile_*` names.
 
 | Group | Tools |
 |---|---|
@@ -599,7 +599,9 @@ npm test          # the benchmark is a release gate: any regression or false ala
 | **Device state** | `mobius_set_dark_mode`, `mobius_set_font_scale`, `mobius_set_app_locale`, `mobius_set_battery`, `mobius_set_network`, `mobius_device_setting`. Need approval: `mobius_set_permission`, `mobius_device_setting_write`, `mobius_reboot_device` |
 | **Simulation** | `mobius_play_gps_route`, `mobius_send_push_notification` (simulators), `mobius_list_notifications` (codes masked). Needs approval: `mobius_simulate_biometric` |
 | **Files & media** | `mobius_list_files`, `mobius_pull_file`, `mobius_get_app_path`, `mobius_stop_screen_recording`, `mobius_record_flow_start/stop`, `mobius_replay_flow` (every step through the gate). Need approval: `mobius_push_file`, `mobius_start_screen_recording` |
-| **Web views** | `mobius_list_webviews`, `mobius_webview_dom` (masked). Needs approval: `mobius_webview_eval` |
+| **Web views** (Android and iPhone) | `mobius_list_webviews`, `mobius_webview_dom` (masked). Needs approval: `mobius_webview_eval`. On iPhone, turn on Settings › Apps › Safari › Advanced › Web Inspector |
+| **App functions** (Android 16+) | `mobius_list_app_functions`; `mobius_call_app_function` calls an action an app declares for AI agents (AppFunctions). Read-only functions (get/list/search…) go through; anything else asks unless a task grant covers it; blocked apps stay blocked |
+| **Task grants** | `mobius_request_grant`, `mobius_end_grant` |
 | **Emulators & simulators** | `mobius_boot_device`, `mobius_shutdown_device` |
 
 ### Driver: mobiusagent-driver

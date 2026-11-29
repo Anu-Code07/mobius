@@ -19,6 +19,7 @@
 //! a screen tree of any size is read in full.
 
 mod ios;
+mod webinspector;
 mod report;
 
 use base64::Engine;
@@ -1160,6 +1161,37 @@ fn handle(req: &Value) -> R<Value> {
         "shutdown" => {
             if !dev.starts_with("emulator-") { return Err("only emulators can be shut down".into()); }
             adb(&["-s", dev, "emu", "kill"]).map(|_| json!({}))
+        }
+        "app_functions" => {
+            // Android 16+ AppFunctions: actions apps declare for AI agents (Jetpack appfunctions), via the platform's shell.
+            let raw = shell(dev, "cmd app_function list-app-functions")?;
+            let v: Value = serde_json::from_str(&raw).map_err(|_| format!("AppFunctions need Android 16+: {}", raw.lines().next().unwrap_or("")))?;
+            let first = |x: &Value, k: &str| x[k].as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null);
+            let want = req.get("app").and_then(|a| a.as_str());
+            let mut out = vec![];
+            for (pkg, fns) in v.as_object().into_iter().flatten() {
+                if want.is_some_and(|w| !pkg.contains(w)) { continue; }
+                for f in fns.as_array().into_iter().flatten() {
+                    let Some(m) = f.as_object().and_then(|o| o.iter().find(|(k, _)| k.starts_with("AppFunctionStaticMetadata")).map(|(_, v)| v)) else { continue };
+                    let id = first(m, "functionId");
+                    let params: Vec<Value> = m["parameters"].as_array().into_iter().flatten().map(|p| json!({ "name": first(p, "name"), "required": first(p, "isRequired") })).collect();
+                    out.push(json!({ "app": pkg, "function": id, "name": id.as_str().unwrap_or("").rsplit(['#', '.']).next().unwrap_or(""),
+                        "schema": first(m, "schemaName"), "category": first(m, "schemaCategory"), "enabled_by_default": first(m, "enabledByDefault"), "parameters": params }));
+                }
+            }
+            Ok(json!({ "functions": out }))
+        }
+        "app_function_call" => {
+            let pkg = str_(req, "app")?;
+            let fid = str_(req, "function")?;
+            let params = req.get("parameters").cloned().unwrap_or(json!({})).to_string();
+            if !pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') { return Err("invalid app".into()); }
+            if !fid.chars().all(|c| c.is_ascii_alphanumeric() || "._#$".contains(c)) { return Err("invalid function id".into()); }
+            // Single-quote the JSON for the device shell; a quote inside is closed, escaped and reopened.
+            let q = format!("'{}'", params.replace('\'', "'\\''"));
+            let secs = req.get("timeout_s").and_then(|v| v.as_u64()).unwrap_or(30).min(120);
+            let out = shell(dev, &format!("cmd app_function execute-app-function --package {pkg} --function '{fid}' --parameters {q} --timeout-duration {secs}"))?;
+            Ok(serde_json::from_str::<Value>(&out).map(|v| json!({ "result": v })).unwrap_or_else(|_| json!({ "output": out.trim() })))
         }
         "webviews" => {
             // Web pages inside apps (Chrome, and WebViews with debugging enabled), via their DevTools sockets.

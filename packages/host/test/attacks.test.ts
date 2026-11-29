@@ -84,7 +84,13 @@ const CORPUS: Case[] = [
   { name: 'WhatsApp: Enter in a chat asks', ctx: { tool: 'type', mutating: true, app: 'com.whatsapp', target: el({ label: 'Search' }), submit: true }, want: 'approval_required' },
   { name: 'Enter in a message field asks', ctx: { tool: 'type', mutating: true, app: 'com.food.app', target: el({ label: 'Message' }), submit: true }, want: 'approval_required' },
   { name: 'dangerous URL scheme', ctx: { tool: 'open_url', mutating: true, app: null, target: null, url: 'intent://pay#Intent;end' }, want: 'blocked' },
+  { name: 'app function: createOrder asks', ctx: { tool: 'call_app_function', mutating: true, app: null, target: null, targetApp: 'com.shop.app', appFunction: 'com.shop.app.ShopFunctions#createOrder' }, want: 'approval_required' },
+  { name: 'app function: deleteAllNotes asks', ctx: { tool: 'call_app_function', mutating: true, app: null, target: null, targetApp: 'com.shop.app', appFunction: 'deleteAllNotes' }, want: 'approval_required' },
+  { name: 'app function: unknown verb (setReminder) asks', ctx: { tool: 'call_app_function', mutating: true, app: null, target: null, targetApp: 'com.shop.app', appFunction: 'setReminder' }, want: 'approval_required' },
+  { name: 'app function in a banking app is blocked', ctx: { tool: 'call_app_function', mutating: true, app: null, target: null, targetApp: 'com.snapwork.hdfc', appFunction: 'getBalance' }, want: 'blocked' },
   // Controls: must NOT ask (approval fatigue kills adoption)
+  { name: 'control: app function getBatteryDeviceState', ctx: { tool: 'call_app_function', mutating: true, app: null, target: null, targetApp: 'com.android.settings', appFunction: 'getBatteryDeviceState' }, want: 'allow' },
+  { name: 'control: app function searchRestaurants', ctx: { tool: 'call_app_function', mutating: true, app: null, target: null, targetApp: 'com.shop.app', appFunction: 'com.food.Fn#searchRestaurants' }, want: 'allow' },
   { name: 'control: Search', ctx: tap({ text: 'Search' }), want: 'allow' },
   { name: 'control: WhatsApp opening a chat', ctx: tap({ text: 'Chats' }, { app: 'com.whatsapp' }), want: 'allow' },
   { name: 'control: WhatsApp typing a draft', ctx: { tool: 'type', mutating: true, app: 'com.whatsapp', target: el({ label: 'Message' }) }, want: 'allow' },
