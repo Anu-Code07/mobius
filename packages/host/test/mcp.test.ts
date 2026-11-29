@@ -321,3 +321,24 @@ test('governance: an agent tightens the policy freely; loosening needs a human',
   assert.equal(approver.requests.at(-1)?.summary, 'Remove "fake" from approval_apps');
   assert.ok(new Policy().config.approval_apps.every(a => a !== 'fake'), 'defaults untouched');
 });
+
+test('task grants: one approval covers a task up to its budget; outside it, Mobius asks again', async () => {
+  const { call, approver, fake, audit, mobius } = await setup('approved');
+  const g = await call('mobius_request_grant', { goal: 'Buy the thing', apps: ['fake'], allow: ['payment'], max_amount: 600, minutes: 5 });
+  assert.match(g.grant, /^grt_/);
+  assert.equal(approver.requests.length, 1);
+  assert.match(approver.requests[0]!.summary, /Buy the thing.*up to 600/);
+  const pay = async () => { const o = await call('observe'); return call('tap', { element_id: o.elements.find((e: any) => /Pay now/.test(e.text)).id }); };
+  const taps = fake.taps.length;
+  await pay();
+  assert.equal(approver.requests.length, 1, '₹499 is inside the ₹600 grant: no prompt');
+  assert.equal(fake.taps.length, taps + 1);
+  assert.ok(audit.recent().some((r: any) => r.rule_id === g.grant.replace('grt_', 'grant.grt_')), 'the grant is recorded as the decider');
+  await pay();
+  assert.equal(approver.requests.length, 2, 'a second ₹499 would exceed the budget: asks');
+  // A PIN field is never covered; another app isn't either.
+  const { grantFor } = await import('../src/infrastructure/plane.ts');
+  assert.equal(grantFor(mobius.plane.grants, { decision: 'approval_required', reason: '', action_class: 'secret', rule_id: '' }, 'com.fake'), null);
+  assert.equal(grantFor(mobius.plane.grants, { decision: 'approval_required', reason: '', action_class: 'payment', rule_id: '', amount: 1 }, 'com.other'), null);
+  assert.equal((await call('mobius_end_grant', {})).ended, 1);
+});

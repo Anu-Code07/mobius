@@ -16,7 +16,8 @@ import { scrub } from '../execution/observe.ts';
 import { center } from '../execution/session.ts';
 import type { Element, Observation } from '../core/protocol.ts';
 import type { Mobius } from '../infrastructure/registry.ts';
-import { EDITABLE_LISTS, newApprovalId, type EditableList } from '../policy/policy.ts';
+import { EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
+import { GRANTABLE, type Grant } from '../infrastructure/plane.ts';
 
 type Handler = (a: any) => Promise<any>;
 type Out = { content: { type: string; text?: string }[]; isError?: boolean };
@@ -472,7 +473,8 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
     async () => {
       const c = mobius.policy.config;
       return json({ file: mobius.policy.file ?? null, version: c.version, blocked_apps: c.blocked_apps, approval_apps: c.approval_apps, risky_words: c.risky_words,
-        secret_entry: c.secret_entry, submit: c.submit, rules: c.rules.length, dry_run: c.dry_run });
+        secret_entry: c.secret_entry, submit: c.submit, rules: c.rules.length, dry_run: c.dry_run,
+        grants: mobius.plane.grants.filter(g => g.expires > Date.now()).map(g => ({ id: g.id, goal: g.goal, apps: g.apps, allow: g.classes, max_amount: g.max_amount, spent: g.spent, expires_at: new Date(g.expires).toISOString() })) });
     }, true);
 
   tool('update_policy', 'Update Policy', 'Add or remove entries in a policy list. blocked_apps / approval_apps take app-id patterns (e.g. "scapia" matches com.scapia.cards); risky_words take words that make a tap ask. Adding (stricter) applies at once; removing (looser) asks the user to approve first.',
@@ -490,5 +492,32 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       mobius.audit.record({ action_id: `pol_${randomUUID().slice(0, 8)}`, device_id: 'host', tool: 'update_policy', params: { list, action, values }, status: 'success', error_code: null,
         duration_ms: Date.now() - t0, agent: mobius.plane.agent(), session_id: mobius.plane.session_id, decision: loosens ? 'approval_required' : 'allow', rule_id: 'governance.policy_edit', action_class: 'account', amount: null });
       return json({ changed, list, now: mobius.policy.config[list], saved_to: mobius.policy.file ?? null });
+    });
+
+  // Task grants: one approval for a whole goal instead of one per tap. The human sees the goal, apps, budget and time.
+  tool('request_grant', 'Request Task Grant', 'Ask the user once to approve a whole task, so steps inside it stop asking: e.g. goal "Order a veg thali for lunch", apps ["swiggy"], allow ["payment","unknown"], max_amount 300, minutes 30. Payments and bookings are covered only up to max_amount (checked against the largest amount on screen). Never covers blocked apps or PIN/password entry. Ask for the smallest grant that does the job.',
+    { goal: z.string().min(3).max(200), apps: z.array(z.string().min(2).max(60)).min(1).max(5),
+      allow: z.array(z.enum(GRANTABLE as [ActionClass, ...ActionClass[]])).min(1).default(['payment', 'booking', 'send', 'unknown']),
+      max_amount: z.number().positive().max(1_000_000).optional(), minutes: z.number().int().min(1).max(240).default(30) },
+    async ({ goal, apps, allow, max_amount, minutes }: { goal: string; apps: string[]; allow: ActionClass[]; max_amount?: number; minutes: number }) => {
+      for (const a of apps) { try { new RegExp(a); } catch { throw new MobiusError('INVALID_INPUT', `Not a valid app pattern: ${a}`); } }
+      const t0 = Date.now();
+      const id = `grt_${randomUUID().slice(0, 6)}`;
+      const money = allow.some(c => c === 'payment' || c === 'booking');
+      const summary = `Task: ${goal} · in ${apps.join(', ')} · allows ${allow.join(', ')}${money ? (max_amount ? ` up to ${max_amount} in total` : ' (no budget given: payments still ask)') : ''} · for ${minutes} min`.slice(0, 300);
+      const out = await mobius.approver.request({ id: newApprovalId(), device_id: 'host', app: null, tool: 'request_grant', summary, reason: 'the agent asks to act without asking for each step', action_class: money ? 'payment' : 'unknown', virtual_device: false }, mobius.policy.config.approval_timeout_s);
+      mobius.audit.record({ action_id: id, device_id: 'host', tool: 'request_grant', params: { goal, apps, allow, max_amount: max_amount ?? null, minutes }, status: out === 'approved' ? 'success' : 'blocked', error_code: null,
+        duration_ms: Date.now() - t0, agent: mobius.plane.agent(), session_id: mobius.plane.session_id, decision: 'approval_required', rule_id: 'governance.grant', action_class: money ? 'payment' : 'unknown', amount: max_amount ?? null });
+      if (out !== 'approved') throw new MobiusError(out === 'expired' ? 'APPROVAL_EXPIRED' : 'APPROVAL_REJECTED', `Task grant not approved: ${summary}`, { hint: 'Continue step by step; each sensitive step will ask.' });
+      const g: Grant = { id, goal, apps, classes: allow, max_amount: max_amount ?? null, spent: 0, expires: Date.now() + minutes * 60_000 };
+      mobius.plane.grants.push(g);
+      return json({ grant: g.id, goal, apps, allow, max_amount: g.max_amount, expires_at: new Date(g.expires).toISOString() });
+    });
+
+  tool('end_grant', 'End Task Grant', 'End a task grant (or all of them) as soon as the task is done.', { grant: z.string().optional() },
+    async ({ grant }: { grant?: string }) => {
+      const before = mobius.plane.grants.length;
+      mobius.plane.grants = mobius.plane.grants.filter(g => grant !== undefined && g.id !== grant);
+      return json({ ended: before - mobius.plane.grants.length });
     });
 }

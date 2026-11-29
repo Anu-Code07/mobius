@@ -172,6 +172,14 @@ const CLASSES: [ActionClass, RegExp][] = [
 ];
 export const classify = (words: string): ActionClass => CLASSES.find(([, re]) => re.test(words))?.[0] ?? 'unknown';
 
+/** The amount a spending cap is checked against: the action's own amount or the largest amount on screen, whichever is
+ *  bigger, so a label saying "Pay ₹1" can't unlock a ₹50,000 checkout. null when the action's amount is unknown. */
+export function amountCeiling(amount: number | null | undefined, screen: Element[] | undefined): number | null {
+  if (amount === null || amount === undefined) return null;
+  const shown = (screen ?? []).flatMap(e => [...`${e.text ?? ''} ${e.label ?? ''}`.matchAll(/(?:₹|rs\.?|inr|\$|€|£)\s?([\d,]+(?:\.\d+)?)/gi)].map(m => Number(m[1]!.replace(/,/g, ''))));
+  return Math.max(amount, ...shown);
+}
+
 /** A screen that shows money due (₹349, Total, To pay...) makes unidentifiable targets risky. */
 const MONEY = /(₹|rs\.?|inr|\$|€|£)\s?\d/i;
 const DUE = /\b(total|to pay|amount|grand total|payable|fare|subtotal)\b|कुल|देय/i;
@@ -265,8 +273,7 @@ export class Policy {
     if (base.decision !== 'blocked' && ctx.mutating) {
       // A ceiling rule ("allow payments up to ₹200") is checked against the largest amount on screen too: a label
       // saying "Pay ₹1" must not unlock a ₹50,000 checkout.
-      const shown = (ctx.screen ?? []).flatMap(e => [...`${e.text ?? ''} ${e.label ?? ''}`.matchAll(/(?:₹|rs\.?|inr|\$|€|£)\s?([\d,]+(?:\.\d+)?)/gi)].map(m => Number(m[1]!.replace(/,/g, ''))));
-      const ceiling = amount === null ? null : Math.max(amount, ...shown);
+      const ceiling = amountCeiling(amount, ctx.screen);
       const r = this.config.rules.find(r =>
         (!r.app || appRe([r.app])!.test(ctx.app ?? '')) && (!r.tool || r.tool.includes(ctx.tool))
         && (!r.action_class || r.action_class.includes(cls)) && (!r.target || [t?.text, t?.label, t?.resource_id, words].some(v => !!v && new RegExp(r.target!, 'i').test(v)))

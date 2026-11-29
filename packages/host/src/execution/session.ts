@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { ActionResult, Element, Expect, Observation } from '../core/protocol.ts';
 import type { AuditLog } from '../observability/audit.ts';
-import { isRevoked, killSwitchPath, newPlaneContext, type PlaneContext } from '../infrastructure/plane.ts';
+import { grantFor, isRevoked, killSwitchPath, newPlaneContext, type PlaneContext } from '../infrastructure/plane.ts';
 import { MobiusError, type Connector } from './connector.ts';
 import { buildObservation, ObservationStore } from './observe.ts';
-import { moneyOnScreen, newApprovalId, type Approver, type Policy, type PolicyContext, type Verdict } from '../policy/policy.ts';
+import { amountCeiling, moneyOnScreen, newApprovalId, type Approver, type Policy, type PolicyContext, type Verdict } from '../policy/policy.ts';
 
 
 /** Policy hook for one action. `targetId` is re-resolved after approval (screen may have changed). */
@@ -198,6 +198,14 @@ export class DeviceSession {
     // ponytail: only class 'unknown' (a fail-safe ask). Pay/send/delete/secret ask every time.
     const memo = action_class === 'unknown' ? `${req.app}|${tool}|${req.summary}` : null;
     if (memo && (this.approvedOnce.get(memo) ?? 0) > Date.now()) return target;
+    // Inside a task grant the human already approved: allow, spend from its budget, and record which grant decided.
+    const capped = { ...v, amount: amountCeiling(v.amount, latest?.elements) };
+    const g = grantFor(this.plane.grants, capped, req.app);
+    if (g) {
+      if ((action_class === 'payment' || action_class === 'booking') && capped.amount) g.spent += capped.amount;
+      this.verdict = { ...v, decision: 'allow', reason: `grant ${g.id} "${g.goal}" (was: ${reason})`, rule_id: `grant.${g.id}` };
+      return target;
+    }
     const outcome = await this.approver.request(req, this.policy.config.approval_timeout_s);
     if (outcome === 'rejected') throw new MobiusError('APPROVAL_REJECTED', `User rejected: ${req.summary}`, { hint: 'Do not retry. Ask the user what they want instead.' });
     if (outcome === 'expired') throw new MobiusError('APPROVAL_EXPIRED', `No decision within ${this.policy.config.approval_timeout_s}s: ${req.summary}`, { retryable: true });
