@@ -589,7 +589,7 @@ npm test          # the benchmark is a release gate: any regression or false ala
 
 ### `mobius_*` tools: the full device toolkit, with safety built in
 
-81 tools for driving, testing and inspecting apps. Every call goes through Mobius's policy gate, approvals and audit. Tools that can act, authenticate or capture beyond the screen need your approval; tools that read text return it masked. Set `MOBIUS_MOBILE_ALIASES=1` to also register the core tools under `mobile_*` names.
+84 tools for driving, testing and inspecting apps. Every call goes through Mobius's policy gate, approvals and audit. Tools that can act, authenticate or capture beyond the screen need your approval; tools that read text return it masked. Set `MOBIUS_MOBILE_ALIASES=1` to also register the core tools under `mobile_*` names.
 
 | Group | Tools |
 |---|---|
@@ -606,6 +606,8 @@ npm test          # the benchmark is a release gate: any regression or false ala
 | **Web views** (Android and iPhone) | `mobius_list_webviews`, `mobius_webview_dom` (masked). Needs approval: `mobius_webview_eval`. On iPhone, turn on Settings › Apps › Safari › Advanced › Web Inspector |
 | **App functions** (Android 16+) | `mobius_list_app_functions`; `mobius_call_app_function` calls an action an app declares for AI agents (AppFunctions). Read-only functions (get/list/search…) go through; anything else asks unless a task grant covers it; blocked apps stay blocked |
 | **Task grants** | `mobius_request_grant`, `mobius_end_grant` |
+| **Plain-English tests** | `mobius_test_start` → drive the app → `mobius_assert_on_screen` (each check is recorded) → `mobius_test_finish` writes PASS / FAIL / INCONCLUSIVE as HTML + JUnit XML. A test passes only if the agent says so, every check passed, and at least one check was made. Agents also get a `test` prompt (in Claude Code: `/mcp__mobius__test`) |
+| **Reports** | `mobius_session_report`: a shareable HTML page of the session from the signed audit log |
 | **Emulators & simulators** | `mobius_boot_device`, `mobius_shutdown_device` |
 
 ### Driver: mobiusagent-driver

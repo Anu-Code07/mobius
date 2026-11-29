@@ -361,3 +361,31 @@ test('session report: every action with who decided, written to the output folde
   assert.doesNotMatch(html, /<script/i);
   delete process.env.MOBIUS_OUTPUT_DIR;
 });
+
+test('plain-English tests: PASS needs the agent\'s word AND passing screen checks; reports + JUnit written', async () => {
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'mobius-tests-'));
+  process.env.MOBIUS_OUTPUT_DIR = dir;
+  const { call, client } = await setup('rejected');
+  const prompts = await client.listPrompts();
+  assert.ok(prompts.prompts.some(p => p.name === 'test'), 'the test prompt is offered to agents');
+
+  await call('mobius_test_start', { name: 'Next opens details', goal: 'Tap Next and see Details' });
+  const o = await call('observe');
+  await call('tap', { element_id: o.elements.find((e: any) => e.text === 'Next').id });
+  assert.equal((await call('mobius_assert_on_screen', { device: 'fake-1', present: ['Details'] })).pass, true);
+  const ok = await call('mobius_test_finish', { passed: true, summary: 'Details screen shown' });
+  assert.equal(ok.verdict, 'PASS');
+  assert.match(fs.readFileSync(ok.junit, 'utf8'), /failures="0"/);
+  assert.match(fs.readFileSync(ok.report, 'utf8'), /Next opens details[\s\S]*1\/1 passed/);
+
+  await call('mobius_test_start', { name: 'Agent claims too much', goal: 'See a Welcome banner' });
+  await call('mobius_assert_on_screen', { device: 'fake-1', present: ['Welcome'] });
+  assert.equal((await call('mobius_test_finish', { passed: true, summary: 'saw it' })).verdict, 'FAIL', 'a failed check overrides the agent');
+
+  await call('mobius_test_start', { name: 'No evidence', goal: 'anything' });
+  const inc = await call('mobius_test_finish', { passed: true, summary: 'trust me' });
+  assert.equal(inc.verdict, 'INCONCLUSIVE', 'no checks: the agent\'s word alone does not pass');
+  assert.match(fs.readFileSync(inc.junit, 'utf8'), /failures="1"/);
+  delete process.env.MOBIUS_OUTPUT_DIR;
+});

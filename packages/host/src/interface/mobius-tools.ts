@@ -18,7 +18,7 @@ import type { Element, Observation } from '../core/protocol.ts';
 import type { Mobius } from '../infrastructure/registry.ts';
 import { EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
 import { GRANTABLE, type Grant } from '../infrastructure/plane.ts';
-import { sessionReport } from '../observability/report.ts';
+import { sessionReport, testReport, type TestCheck } from '../observability/report.ts';
 
 type Handler = (a: any) => Promise<any>;
 type Out = { content: { type: string; text?: string }[]; isError?: boolean };
@@ -55,6 +55,8 @@ export function outPath(p: string): string {
 
 export function registerMobiusTools(server: McpServer, handlers: Map<string, Handler>, mobius: Mobius, h: Helpers) {
   const { safe, json, actionOut } = h;
+  /** The plain-English test in progress (one at a time per server): its screen checks are recorded as evidence. */
+  let testRun: { name: string; goal: string; started: string; checks: TestCheck[] } | null = null;
   const call = (name: string, args: Record<string, unknown>) => handlers.get(name)!(args);
   const compat = new Map<string, { cb: Handler; schema: z.ZodObject<any> }>();
   const aliases = process.env.MOBIUS_MOBILE_ALIASES === '1';
@@ -273,7 +275,9 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       const { o } = await screenOf(device);
       const missing = (present ?? []).filter((t: string) => !o.elements.some(e => matches(e, t, false)));
       const unexpected = (absent ?? []).filter((t: string) => o.elements.some(e => matches(e, t, false)));
-      return json({ pass: !missing.length && !unexpected.length, missing, unexpected, foreground_app: o.foreground_app, observation_id: o.observation_id });
+      const pass = !missing.length && !unexpected.length;
+      testRun?.checks.push({ at: new Date().toISOString(), present: present ?? [], absent: absent ?? [], pass, missing, unexpected });
+      return json({ pass, missing, unexpected, foreground_app: o.foreground_app, observation_id: o.observation_id, ...(testRun ? { test: testRun.name } : {}) });
     }, true);
 
   tool('fill_text', 'Fill Text', 'Replace the text of a field (tap it by ref first if given), in any language. Unlike type_keys, existing text is cleared.',
@@ -544,6 +548,35 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       writeFileSync(file, html, { mode: 0o600 });
       return json({ saved: file, session_id });
     }, true);
+
+  // Plain-English tests: the agent is the tester, Mobius keeps the evidence. A test passes only if the agent says so,
+  // every screen check passed, and at least one check was made (the agent's word alone is not a pass).
+  tool('test_start', 'Start Test', 'Start a plain-English test, e.g. name "Login works", goal "Log in with the demo account and reach the home screen". Then do the steps, verify outcomes with mobius_assert_on_screen (each check is recorded), and finish with mobius_test_finish.',
+    { name: z.string().min(2).max(120), goal: z.string().min(3).max(1000) },
+    async ({ name, goal }: { name: string; goal: string }) => {
+      testRun = { name, goal, started: new Date().toISOString(), checks: [] };
+      return json({ started: name, next: 'Do the steps, check each expected outcome with mobius_assert_on_screen, then call mobius_test_finish with passed and a one-line summary.' });
+    }, true);
+  tool('test_finish', 'Finish Test', 'Finish the test in progress: writes PASS / FAIL / INCONCLUSIVE with its checks and every action taken, as HTML plus JUnit XML for CI. Give the user the report path.',
+    { passed: z.boolean(), summary: z.string().min(3).max(1000) },
+    async ({ passed, summary }: { passed: boolean; summary: string }) => {
+      if (!testRun) throw new MobiusError('INVALID_INPUT', 'No test in progress', { hint: 'Call mobius_test_start first.' });
+      const t = testRun; testRun = null;
+      const verdict = !t.checks.length ? 'INCONCLUSIVE' as const : passed && t.checks.every(c => c.pass) ? 'PASS' as const : 'FAIL' as const;
+      const run = { id: `tst_${randomUUID().slice(0, 6)}`, ...t, finished: new Date().toISOString(), passed: verdict === 'PASS', verdict, agent_says: passed, summary, session_id: mobius.plane.session_id };
+      const { html, junit } = testReport(mobius.audit, run);
+      const slug = t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'test';
+      const base = outPath(join('tests', `${slug}-${run.finished.replace(/[:.]/g, '-')}`));
+      writeFileSync(`${base}.html`, html, { mode: 0o600 });
+      writeFileSync(`${base}.xml`, junit, { mode: 0o600 });
+      writeFileSync(`${base}.json`, JSON.stringify(run, null, 2), { mode: 0o600 });
+      return json({ verdict, checks: `${t.checks.filter(c => c.pass).length}/${t.checks.length} passed`, report: `${base}.html`, junit: `${base}.xml` });
+    }, true);
+
+  server.registerPrompt('test', { title: 'Run a plain-English test', description: 'Test an app on a phone from a plain-English goal; Mobius records the evidence and writes PASS / FAIL with a report and JUnit XML.',
+    argsSchema: { goal: z.string().describe('What to test, e.g. "Log in with the demo account and reach the home screen"'), app: z.string().optional().describe('App id to test'), device: z.string().optional().describe('Device id (default: the only device)') } },
+    ({ goal, app, device }: { goal: string; app?: string; device?: string }) => ({ messages: [{ role: 'user' as const, content: { type: 'text' as const, text:
+      `Run a test with Mobius${device ? ` on device ${device}` : ''}${app ? ` against ${app}` : ''}.\nGoal: ${goal}\n\n1. Call mobius_test_start with a short name and this goal.\n2. ${app ? `Launch ${app}, then do` : 'Do'} the steps like a user would (observe → one action → check the result).\n3. After each step that should change something, verify it with mobius_assert_on_screen (texts that must be present / absent).\n4. Call mobius_test_finish with passed true/false and a one-line summary. Report the verdict and the report path.\nDo not pay, send messages or change accounts unless the goal says so; Mobius will ask the user if a step needs it.` } }] }));
 
   tool('end_grant', 'End Task Grant', 'End a task grant (or all of them) as soon as the task is done.', { grant: z.string().optional() },
     async ({ grant }: { grant?: string }) => {
