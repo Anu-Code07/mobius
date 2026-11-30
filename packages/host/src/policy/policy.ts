@@ -432,7 +432,11 @@ export class Policy {
     }
     const sensitiveApp = !!ctx.app && !!this.approvalApps?.test(ctx.app);
     // Submitting a search box looks something up; anywhere else (or in a messaging app) Enter may send.
-    const field = t ?? ctx.screen?.find(e => e.editable && e.focused) ?? null;
+    // iOS apps often don't report which field has focus (live run: Amazon's search). With none identified, Enter is a
+    // lookup only if every text field on the screen is a search/filter box; any message box keeps it an ask.
+    const editables = (ctx.screen ?? []).filter(e => e.editable);
+    const field = t ?? editables.find(e => e.focused)
+      ?? (editables.length > 0 && editables.every(e => LOOKUP_FIELD.test(wordsOf(e))) ? editables[0]! : null);
     if (ctx.submit && (sensitiveApp || !field || !LOOKUP_FIELD.test(wordsOf(field)))) return out(this.config.submit, 'submitting text (may send a message or form)', 'send');
     // Messaging / social apps: ask where the user's voice goes out, not on every tap. Reading, scrolling, opening chats and
     // typing a draft are free; Send/Post/Share (layer 1), Enter, social actions and unreadable icons (a Send arrow) ask.
