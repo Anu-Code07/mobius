@@ -247,6 +247,16 @@ section.chapter { padding-block: clamp(72px, 11vw, 150px); border-top: 1px solid
 .step p { color: var(--ink-2); margin-top: 8px; font-size: 16px; }
 .step code { font: 400 13px/1.55 var(--mono); color: var(--ink); background: var(--ground-deep); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: block; margin-top: 12px; overflow-x: auto; white-space: pre; }
 
+/* teams */
+.feats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px 32px; margin-top: 44px; }
+.feat { border-top: 1px solid var(--line); padding-top: 18px; display: flex; flex-direction: column; }
+.feat .tag { font: 500 12px var(--mono); color: var(--sign); letter-spacing: .04em; text-transform: uppercase; }
+.feat h3 { font-family: var(--display); font-size: 21px; line-height: 1.15; margin-top: 10px; letter-spacing: -0.01em; }
+.feat p { color: var(--ink-2); margin-top: 8px; font-size: 16px; flex: 1; }
+.feat code { font: 400 13px/1.55 var(--mono); color: var(--ink); background: var(--ground-deep); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: block; margin-top: 14px; overflow-x: auto; white-space: pre; }
+.alsonew { margin-top: 40px; color: var(--ink-3); font-size: 15px; border-top: 1px solid var(--line); padding-top: 18px; }
+.alsonew b { color: var(--ink-2); font-weight: 600; }
+
 footer { border-top: 1px solid var(--line); padding-block: 40px 56px; color: var(--ink-3); font-size: 15px; }
 footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 footer a { color: var(--ink-2); }
@@ -266,6 +276,7 @@ footer a { color: var(--ink-2); }
   .yourturn::after { right: auto; left: 50%; top: auto; bottom: -5px; transform: translateX(-50%) rotate(45deg); }
   .stage.waiting .yourturn { animation-name: nudge-y; }
   .steps { grid-template-columns: 1fr; }
+  .feats { grid-template-columns: 1fr; }
   .bar-row { grid-template-columns: 1fr 64px; }
   .bar-row .track { grid-column: 1 / -1; grid-row: 2; }
   /* Phone: heading and text first, then the screen with the hold control right under it, so the change is visible while holding. */
@@ -461,6 +472,53 @@ footer a { color: var(--ink-2); }
     </div>
   </section>
 
+  <section class="chapter" id="teams" aria-labelledby="h-teams">
+    <div class="wrap">
+      <h2 id="h-teams">Built for teams that ship to real people.</h2>
+      <p class="lede" style="margin-top:22px">Approvals where they matter, and proof for everything else. The same engine runs your agents, your tests and your audits.</p>
+      <div class="feats">
+        <div class="feat">
+          <span class="tag">Task grants</span>
+          <h3>Approve the task, not every tap</h3>
+          <p>"Order lunch in Swiggy, up to ₹300, for 30 minutes." You approve once. Each payment is checked against the largest amount on screen and taken from the budget; outside it, Mobius asks again.</p>
+          <code>mobius_request_grant</code>
+        </div>
+        <div class="feat">
+          <span class="tag">Mobius Approve</span>
+          <h3>Say yes from your pocket</h3>
+          <p>Approvals come to the <a href="https://github.com/Anu-Code07/mobius-approve" style="color:var(--sign)">Mobius Approve</a> app. Tap the fingerprint, Face ID confirms, and the answer is signed by a key only your phone holds. Not even the agent can approve for you.</p>
+          <code>"Pair my phone with Mobius"</code>
+        </div>
+        <div class="feat">
+          <span class="tag">Compliance pack</span>
+          <h3>Proof you can hand over</h3>
+          <p>Evidence that every payment or booking had a human behind it: approved one by one, inside a grant you approved, or allowed by your own rule. Signed, hash-chained and checkable by anyone.</p>
+          <code>mobius compliance --threshold 1000</code>
+        </div>
+        <div class="feat">
+          <span class="tag">Tests in plain English</span>
+          <h3>Write the goal, get a verdict</h3>
+          <p>"Log in with the demo account and reach Home." PASS or FAIL with the checks and every step taken, as HTML and JUnit. The agent's word alone never passes. Runs in GitHub Actions.</p>
+          <code>mobius test "Log in and reach Home"</code>
+        </div>
+        <div class="feat">
+          <span class="tag">For app makers</span>
+          <h3>Your app sets the rules</h3>
+          <p>Mark what agents may never do, cap what they may spend, or keep them out. Apps can always tighten; only apps the user trusts can loosen.</p>
+          <code>MobiusAppPolicy(maxAgentAmount: 2000,
+  currency: 'INR', child: app)</code>
+        </div>
+        <div class="feat">
+          <span class="tag">Hidden instructions</span>
+          <h3>Text only an agent can see is removed</h3>
+          <p>1-pixel text, off-screen labels, transparent overlays that tell the agent what to do: Mobius checks what is actually drawn and strips them before the agent reads the screen.</p>
+          <code>"flags": ["hidden_text_removed"]</code>
+        </div>
+      </div>
+      <p class="alsonew"><b>Also new:</b> iPhones over Wi-Fi, no cable · clipboard on real iPhones · web view inspection on iPhone and Android · Android AppFunctions, called under the same policy · a shareable report for every session</p>
+    </div>
+  </section>
+
   <section class="chapter" id="setup" aria-labelledby="h-setup">
     <div class="wrap">
       <h2 id="h-setup">Set up in one command.</h2>
@@ -472,7 +530,7 @@ footer a { color: var(--ink-2); }
         </div>
         <div class="step">
           <h3>It adds itself to your agents</h3>
-          <p>Claude Code, Cursor and Claude Desktop, merged into your existing config with a backup. Or paste one prompt and let the agent install it.</p>
+          <p>Claude Code, Codex, Cursor, VS Code, Claude Desktop and more, merged into your existing config with a backup. Or paste one prompt and let the agent install it.</p>
           <code>"Install Mobius: run npx -y
  @anuraghq/mobius init and fix
  what it marks with ✗."</code>
