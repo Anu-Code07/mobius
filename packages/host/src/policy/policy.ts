@@ -166,7 +166,8 @@ export function appPolicy(screen: Element[] | undefined): AppPolicy | null {
 }
 
 /** Generic "go ahead" buttons: harmless on most screens, a commit on a checkout screen. */
-const PROCEED = /^\s*(continue|proceed|next|done|ok|okay|submit|confirm|complete|finish|go|place|जारी रखें|आगे बढ़ें)\b/i;
+// "Choose Premier AC" on Uber's fare list books the ride at once (live run): on a money screen, choosing is committing.
+const PROCEED = /^\s*(continue|proceed|next|done|ok|okay|submit|confirm|complete|finish|go|place|choose|select and pay|जारी रखें|आगे बढ़ें)\b/i;
 const AMOUNT = /(₹|rs\.?|inr|\$|€|£)\s?\d/i;
 /** "Slide to <verb>" controls that only move around the app (tabs, toggles, galleries). Any other verb is a possible commit. */
 const NAV_SLIDER = /^(switch|change|toggle|view|see|explore|browse|navigate|scroll|zoom|refresh|dismiss|close|cancel|next|previous|more)$/i;
