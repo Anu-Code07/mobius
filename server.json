@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.Anu-Code07/mobius",
+  "title": "Mobius",
+  "description": "Let AI agents use a real iPhone or Android phone safely: payments, bookings and messages wait for your approval.",
+  "repository": { "url": "https://github.com/Anu-Code07/mobius", "source": "github" },
+  "websiteUrl": "https://anu-code07.github.io/mobius/",
+  "version": "0.8.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@anuraghq/mobius",
+      "version": "0.8.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }]
+    }
+  ]
+}
