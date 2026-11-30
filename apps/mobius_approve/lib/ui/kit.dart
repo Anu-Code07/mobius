@@ -419,8 +419,9 @@ class _TimeLeftState extends State<TimeLeft> {
 
 /// A ring that drains smoothly until the request expires; turns red in the last 15 s.
 class CountdownRing extends StatefulWidget {
-  const CountdownRing({super.key, required this.opened, required this.until, required this.child});
+  const CountdownRing({super.key, required this.opened, required this.until, required this.child, this.size = 118});
   final DateTime opened, until;
+  final double size;
   final Widget child;
   @override
   State<CountdownRing> createState() => _CountdownRingState();
@@ -436,7 +437,7 @@ class _CountdownRingState extends State<CountdownRing> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: 118, height: 118,
+        width: widget.size, height: widget.size,
         child: AnimatedBuilder(
           animation: _c,
           builder: (_, child) {
@@ -488,94 +489,137 @@ class CountUp extends StatelessWidget {
       );
 }
 
-/// Press and hold to approve (like signing on a hardware wallet), then Face ID / fingerprint: a deliberate act, never a
-/// stray tap. The bar fills with a moving sheen and haptic ticks; letting go early drains it.
-class HoldToApprove extends StatefulWidget {
-  const HoldToApprove({super.key, required this.onConfirmed, required this.enabled, required this.biometric});
-  final VoidCallback onConfirmed;
-  final bool enabled;
+/// Approve with a tap on the fingerprint: Face ID / the fingerprint sensor is asked at once, while a fast scan sweeps
+/// up the ridges and lights them. While the phone confirms, the ridges pulse; if it fails they drain back with a shake.
+class FingerprintApprove extends StatefulWidget {
+  const FingerprintApprove({super.key, required this.onTap, required this.busy, required this.biometric, this.failed = 0});
+  final VoidCallback onTap;
+  final bool busy;
   final String biometric;
+
+  /// Bumped by the parent on every failed attempt (drains the ridges and shakes).
+  final int failed;
   @override
-  State<HoldToApprove> createState() => _HoldToApproveState();
+  State<FingerprintApprove> createState() => _FingerprintApproveState();
 }
 
-class _HoldToApproveState extends State<HoldToApprove> with TickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1000), reverseDuration: const Duration(milliseconds: 350))
-    ..addListener(_tick)
-    ..addStatusListener((s) {
-      if (s == AnimationStatus.completed) {
-        HapticFeedback.heavyImpact();
-        widget.onConfirmed();
-        Future<void>.delayed(const Duration(milliseconds: 400), () { if (mounted) _c.value = 0; });
-      }
-    });
-  late final AnimationController _sheen = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..repeat();
-  int _lastStep = 0;
+class _FingerprintApproveState extends State<FingerprintApprove> with TickerProviderStateMixin {
+  late final AnimationController _scan = AnimationController(vsync: this, duration: const Duration(milliseconds: 420), reverseDuration: const Duration(milliseconds: 380));
+  late final AnimationController _idle = AnimationController(vsync: this, duration: const Duration(milliseconds: 2200))..repeat(reverse: true);
+  late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
 
-  void _tick() {
-    final step = (_c.value * 8).floor();
-    if (_c.status == AnimationStatus.forward && step > _lastStep) HapticFeedback.selectionClick();
-    _lastStep = step;
+  @override
+  void didUpdateWidget(FingerprintApprove old) {
+    super.didUpdateWidget(old);
+    if (widget.failed != old.failed) { _scan.reverse(); _shake.forward(from: 0); }
   }
 
   @override
   void dispose() {
-    _c.dispose();
-    _sheen.dispose();
+    _scan.dispose();
+    _idle.dispose();
+    _shake.dispose();
     super.dispose();
   }
 
-  void _down(_) {
-    if (!widget.enabled) return;
-    HapticFeedback.lightImpact();
-    _c.forward();
-  }
-
-  void _up([_]) {
-    if (_c.status != AnimationStatus.completed) _c.reverse();
+  void _tap() {
+    if (widget.busy) return;
+    HapticFeedback.mediumImpact();
+    _scan.forward(from: 0);
+    widget.onTap(); // the system prompt appears immediately; the scan plays underneath it
   }
 
   @override
   Widget build(BuildContext context) => GestureDetector(
-        onTapDown: _down,
-        onTapUp: _up,
-        onTapCancel: _up,
+        onTap: _tap,
+        behavior: HitTestBehavior.opaque,
         child: AnimatedBuilder(
-          animation: Listenable.merge([_c, _sheen]),
+          animation: Listenable.merge([_scan, _idle, _shake]),
           builder: (_, _) {
-            final v = Curves.easeInOut.transform(_c.value);
-            final dark = v > .5;
-            return AnimatedOpacity(
-              opacity: widget.enabled ? 1 : .45,
-              duration: const Duration(milliseconds: 200),
-              child: Transform.scale(
-                scale: 1 - .025 * math.sin(v * math.pi),
-                child: Container(
-                  height: 66,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(22),
-                    color: sign.withValues(alpha: .12),
-                    border: Border.all(color: sign.withValues(alpha: .5 + .5 * v), width: 1.2),
-                    boxShadow: [BoxShadow(color: sign.withValues(alpha: .12 + .45 * v), blurRadius: 18 + 26 * v, spreadRadius: 2 * v)],
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(children: [
-                    FractionallySizedBox(widthFactor: v, child: Container(decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF5EF0B6), signDeep])))),
-                    // A light sheen gliding across while idle: an invitation to press.
-                    if (v == 0)
-                      Positioned.fill(child: FractionalTranslation(translation: Offset(-1 + 2.4 * _sheen.value, 0), child: Container(decoration: BoxDecoration(gradient: LinearGradient(colors: [Colors.transparent, Colors.white.withValues(alpha: .10), Colors.transparent]))))),
-                    Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(widget.biometric == 'Face ID' ? CupertinoIcons.person_crop_square : Icons.fingerprint_rounded, color: dark ? deep : sign, size: 24),
-                      const SizedBox(width: 10),
-                      Text(v == 0 ? 'Hold to approve' : v < 1 ? 'Keep holding…' : widget.biometric, style: body(17.5, w: FontWeight.w700, c: dark ? deep : ink)),
-                    ])),
-                  ]),
+            final v = Curves.easeOutCubic.transform(_scan.value);
+            final dx = math.sin(_shake.value * math.pi * 6) * 9 * (1 - _shake.value);
+            final label = widget.busy ? 'Confirming…' : 'Approve with ${widget.biometric}';
+            return Transform.translate(
+              offset: Offset(dx, 0),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                SizedBox(width: 132, height: 132, child: CustomPaint(painter: _PrintPainter(v, _idle.value, widget.busy))),
+                const SizedBox(height: 12),
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 200),
+                  style: body(17, w: FontWeight.w700, c: v > 0 ? sign : ink),
+                  child: Text(label),
                 ),
-              ),
+                const SizedBox(height: 2),
+                Text(widget.busy ? '' : 'Tap the fingerprint', style: body(13, c: ink3)),
+              ]),
             );
           },
         ),
       );
+}
+
+class _PrintPainter extends CustomPainter {
+  _PrintPainter(this.v, this.breath, this.busy);
+  final double v, breath;
+  final bool busy;
+
+  /// Fingerprint ridges: nested open loops around a core, gaps where real ridges break, plus a few lower strokes.
+  static final List<Path> _ridges = () {
+    final out = <Path>[];
+    const cx = 66.0, cy = 70.0;
+    for (var i = 0; i < 10; i++) {
+      final rx = 6.0 + i * 5.2, ry = 8.0 + i * 5.9;
+      final a0 = (205 - i * 5 + (i % 3) * 8) * math.pi / 180, a1 = (515 - i * 4 - (i % 2) * 16) * math.pi / 180;
+      final p = Path();
+      for (var k = 0; k <= 48; k++) {
+        final a = a0 + (a1 - a0) * k / 48;
+        final pt = Offset(cx + rx * math.cos(a), cy - 5 + ry * math.sin(a));
+        k == 0 ? p.moveTo(pt.dx, pt.dy) : p.lineTo(pt.dx, pt.dy);
+      }
+      out.add(p);
+    }
+    out.add(Path()..moveTo(40, 126)..quadraticBezierTo(49, 112, 46, 94));
+    out.add(Path()..moveTo(92, 126)..quadraticBezierTo(84, 112, 88, 96));
+    return out;
+  }();
+
+  @override
+  void paint(Canvas c, Size s) {
+    final k = s.width / 132;
+    c.scale(k);
+    const box = Rect.fromLTWH(0, 0, 132, 132);
+    // Glow behind, breathing when idle, strong once scanned.
+    c.drawCircle(const Offset(66, 66), 58, Paint()..color = (v > 0 ? sign : violet).withValues(alpha: .10 + .08 * breath + .22 * v)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 24));
+    // Scanner brackets close in as it scans.
+    final inset = 8 - 5 * v;
+    final bc = Color.lerp(ink3, sign, v)!;
+    final bp = Paint()..style = PaintingStyle.stroke..strokeWidth = 3..strokeCap = StrokeCap.round..color = bc;
+    for (final (x, y, sx, sy) in [(inset, inset, 1.0, 1.0), (132 - inset, inset, -1.0, 1.0), (inset, 132 - inset, 1.0, -1.0), (132 - inset, 132 - inset, -1.0, -1.0)]) {
+      c.drawPath(Path()..moveTo(x, y + 14 * sy)..lineTo(x, y)..lineTo(x + 14 * sx, y), bp);
+    }
+    // Dim ridges.
+    final dim = Paint()..style = PaintingStyle.stroke..strokeWidth = 3.2..strokeCap = StrokeCap.round..color = const Color(0xFFB9A8FF).withValues(alpha: .45 + .2 * breath * (1 - v));
+    for (final r in _ridges) { c.drawPath(r, dim); }
+    if (v <= 0) return;
+    // Lit ridges below the scan line (bottom to top), pulsing while the phone confirms.
+    final y = 132 - 132 * v;
+    final pulse = busy && v >= 1 ? .75 + .25 * breath : 1.0;
+    c.save();
+    c.clipRect(Rect.fromLTWH(0, y, 132, 132));
+    final shader = const LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [sign, Color(0xFF5EEAD4)]).createShader(box);
+    final glow = Paint()..style = PaintingStyle.stroke..strokeWidth = 7..strokeCap = StrokeCap.round..shader = shader..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5)..color = Colors.white.withValues(alpha: .6 * pulse);
+    final lit = Paint()..style = PaintingStyle.stroke..strokeWidth = 3.4..strokeCap = StrokeCap.round..shader = shader;
+    for (final r in _ridges) { c.drawPath(r, glow); c.drawPath(r, lit); }
+    c.restore();
+    // The scan line itself, while sweeping.
+    if (v < 1) {
+      c.drawRect(Rect.fromLTWH(10, y - 6, 112, 12), Paint()..color = sign.withValues(alpha: .35)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+      c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(10, y - 1.5, 112, 3), const Radius.circular(2)), Paint()..color = const Color(0xFFD1FAE5));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PrintPainter o) => o.v != v || o.breath != breath || o.busy != busy;
 }
 
 /// The result moment: the disc pops in, rings ripple out, sparks fly, and the check (or cross) draws itself.
@@ -587,7 +631,7 @@ class ResultBurst extends StatefulWidget {
 }
 
 class _ResultBurstState extends State<ResultBurst> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))..forward();
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 850))..forward();
   final _seed = math.Random().nextInt(1 << 20);
   @override
   void dispose() {
@@ -615,17 +659,17 @@ class _BurstPainter extends CustomPainter {
     final o = s.center(Offset.zero);
     final col = ok ? sign : no, col2 = ok ? signDeep : const Color(0xFFD9412F);
     // Ripples.
-    for (var k = 0; k < 3; k++) {
-      final p = _iv(.12 + k * .12, .75 + k * .1, Curves.easeOutCubic);
+    for (var k = 0; k < 2; k++) {
+      final p = _iv(.18 + k * .14, .8 + k * .2, Curves.easeOutCubic);
       if (p <= 0 || p >= 1) continue;
       c.drawCircle(o, 64 + 90 * p, Paint()..style = PaintingStyle.stroke..strokeWidth = 2.5 * (1 - p)..color = col.withValues(alpha: .7 * (1 - p)));
     }
     // Sparks: a burst of streaks in brand colours, slowing as they fly out.
     final rnd = math.Random(seed);
-    final sp = _iv(.15, .85, Curves.easeOutQuart);
+    final sp = _iv(.2, 1, Curves.easeOutQuart);
     if (sp > 0 && sp < 1) {
-      for (var i = 0; i < 22; i++) {
-        final ang = i / 22 * 2 * math.pi + rnd.nextDouble() * .3;
+      for (var i = 0; i < 16; i++) {
+        final ang = i / 16 * 2 * math.pi + rnd.nextDouble() * .3;
         final dist = 70 + (60 + rnd.nextDouble() * 70) * sp;
         final len = 10 * (1 - sp) + 2;
         final dir = Offset(math.cos(ang), math.sin(ang));
@@ -635,14 +679,14 @@ class _BurstPainter extends CustomPainter {
       }
     }
     // The disc: pops in with overshoot, glowing.
-    final pop = _iv(0, .45, Curves.elasticOut);
+    final pop = _iv(0, .5, Curves.easeOutBack);
     final r = 64 * pop;
     if (r > 0) {
       c.drawCircle(o, r * 1.5, Paint()..color = col.withValues(alpha: .35)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 28));
       c.drawCircle(o, r, Paint()..shader = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color.lerp(col, Colors.white, .15)!, col2]).createShader(Rect.fromCircle(center: o, radius: r)));
     }
     // The mark draws itself.
-    final draw = _iv(.3, .62, Curves.easeInOutCubic);
+    final draw = _iv(.28, .62, Curves.easeOutCubic);
     if (draw > 0) {
       final path = Path();
       if (ok) {

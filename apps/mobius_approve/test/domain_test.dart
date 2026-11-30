@@ -1,13 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mobius_approve/protocol.dart';
+import 'package:mobius_approve/domain/approval.dart';
 
 // Vectors produced by Mobius itself (packages/host/src/policy/phone.ts) for seed 1..32. If either side changes how it
 // signs, hashes or derives topics, this fails.
 void main() {
   test('signs exactly what Mobius verifies', () async {
-    final me = await Identity.fromSeed(List.generate(32, (i) => i + 1));
+    final me = await Signer.fromSeed(List.generate(32, (i) => i + 1));
     expect(base64.encode(me.pub), 'ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=');
     expect(await fingerprint(me.pub), '65B6-0673-D6ED');
     final text = await signedText('apr_1', 'n0nce', 'approve', 'tap "Pay ₹128"');
