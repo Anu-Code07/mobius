@@ -160,6 +160,10 @@ export class MobiusAgentConnector implements Connector {
       if (/\block(ed)?\b|FBSOpenApplicationErrorDomain Code=7\b|unlock/i.test(msg)) {
         throw new MobiusError('DEVICE_LOCKED', `The phone is locked, so ${appId} could not be opened`, { retryable: true, hint: 'Ask the user to unlock the phone, then retry.' });
       }
+      // Only a launch the phone itself refuses means "not installed"; a connection problem is the device, not the app.
+      if (/nothing listening|connection refused|not connected|did not start|timed out|broken pipe|reset by peer/i.test(msg)) {
+        throw new MobiusError('DEVICE_OFFLINE', `Couldn't reach the phone to open ${appId}: ${msg}`, { retryable: true, hint: 'Check the phone is unlocked and connected, then retry.' });
+      }
       throw new MobiusError('APP_NOT_INSTALLED', msg, { hint: 'Call list_apps to see installed apps.' });
     });
   }

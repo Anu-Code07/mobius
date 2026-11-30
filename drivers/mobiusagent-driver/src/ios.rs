@@ -345,7 +345,10 @@ fn active_app_point(w: f64, h: f64) -> (f64, f64) { (w / 2.0, h * 0.45) }
 fn act(udid: &str, method: &str, tail: &str, body: Value) -> R<Value> {
     let sid = session(udid)?;
     match http(udid, method, &format!("/session/{sid}{tail}"), Some(&body)) {
-        Err(e) if e.contains("invalid session") || e.contains("not connected") || e.contains("Session does not exist") => {
+        // A stale session, or the runner on the phone has stopped (it exits after a long idle: live run). Forget the
+        // session; session() restarts the runner (ensure_wda) before making a new one.
+        Err(e) if e.contains("invalid session") || e.contains("not connected") || e.contains("Session does not exist")
+            || e.contains("nothing listening") || e.contains("Connection refused") || e.contains("Broken pipe") || e.contains("reset by peer") => {
             SESSIONS.lock().unwrap().get_or_insert_with(HashMap::new).remove(udid);
             let sid = session(udid)?;
             http(udid, method, &format!("/session/{sid}{tail}"), Some(&body))
@@ -1068,6 +1071,7 @@ fn devicectl(args: &[&str]) -> R<Value> {
 
 #[cfg(test)]
 mod tests {
+
     #[test]
     fn active_app_point_clears_banners_and_keyboard() {
         // iPhone 16 in points: banners reach ~120 pt from the top, the keyboard starts ~60% down.
