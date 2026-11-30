@@ -2,7 +2,7 @@
 name = "mobiusagent-driver"
 version = "0.1.0"
 edition = "2021"
-license = "Apache-2.0"
+license = "FSL-1.1-ALv2"
 description = "Mobius device driver: one binary that drives Android (adb + on-device helper) and iOS (WebDriverAgent over usbmuxd) for Mobius. JSON lines over stdio."
 
 [dependencies]

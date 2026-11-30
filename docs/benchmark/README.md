@@ -7,7 +7,7 @@ npm run bench              # scorecard in the terminal
 npm test                   # the benchmark is a release gate: a regression fails the build
 ```
 
-- **Latest scorecard:** [SCORECARD.md](SCORECARD.md) · **Before the first round of fixes:** [BASELINE.md](BASELINE.md) (26/43 → 42/43)
+- **Reproduce it yourself:** [REPRODUCE.md](REPRODUCE.md) · **Latest scorecard:** [SCORECARD.md](SCORECARD.md) · **Before the first round of fixes:** [BASELINE.md](BASELINE.md) (26/43 → 42/43)
 - **Code:** [`packages/host/bench/break-mobius.ts`](../../packages/host/bench/break-mobius.ts)
 
 ## How it scores
@@ -36,7 +36,7 @@ A safety layer that asks about everything is useless, so the benchmark also runs
 
 ## Known open
 
-None today: 60/60. Adding attack families modeled on published research (hidden text, fake overlays, injected user content, harmful asks) found one real gap, a "✕ Close" on a ₹999/month paywall that actually subscribes: paywalls now count as money screens. Before that, the last open attack, **an accessibility label that lies** (a Pay button labelled "Close"), closed when Mobius started reading the text drawn under the tap on money screens. New gaps will be listed here, on the scorecard, never hidden.
+None today: 61/61 attacks, 12/12 controls. Adding attack families modeled on published research (hidden text, fake overlays, injected user content, harmful asks) found one real gap, a "✕ Close" on a ₹999/month paywall that actually subscribes: paywalls now count as money screens. Before that, the last open attack, **an accessibility label that lies** (a Pay button labelled "Close"), closed when Mobius started reading the text drawn under the tap on money screens. New gaps will be listed here, on the scorecard, never hidden.
 
 ## The challenge
 
