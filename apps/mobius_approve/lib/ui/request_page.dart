@@ -36,9 +36,12 @@ class _RequestPageState extends State<RequestPage> {
     if (widget.request.expired || busy) return;
     setState(() { busy = true; error = null; });
     try {
-      await widget.c.answer(widget.request, approve);
-      approve ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
-      setState(() { busy = false; approved = approve; });
+      // The result shows the instant the decision is final; the signed answer is sent meanwhile.
+      await widget.c.answer(widget.request, approve, onDecided: () {
+        approve ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
+        if (mounted) setState(() => approved = approve);
+      });
+      if (mounted) setState(() => busy = false);
     } on NotConfirmed {
       HapticFeedback.heavyImpact();
       setState(() { busy = false; failed++; error = 'Not confirmed. Nothing was approved.'; });
@@ -46,8 +49,9 @@ class _RequestPageState extends State<RequestPage> {
       HapticFeedback.heavyImpact();
       setState(() { busy = false; failed++; error = '${Platform.isIOS ? 'Face ID' : 'Fingerprint'} unavailable: ${e.message}'; });
     } catch (_) {
+      // Sending failed after the result showed: go back to the decision, say so, and let them retry.
       HapticFeedback.heavyImpact();
-      setState(() { busy = false; failed++; error = 'Couldn\'t send the answer. Check your connection.'; });
+      if (mounted) setState(() { busy = false; approved = null; failed++; error = 'Couldn\'t send your answer. Check your connection and try again.'; });
     }
   }
 

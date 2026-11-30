@@ -21,7 +21,8 @@ import 'ui/request_page.dart';
 
 void main() {
   SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light);
-  final c = ApproveController(store: SecureStore(), confirmOwner: (reason) => LocalAuthentication().authenticate(localizedReason: reason, sensitiveTransaction: true));
+  final auth = LocalAuthentication(); // one instance, created before the first tap
+  final c = ApproveController(store: SecureStore(), confirmOwner: (reason) => auth.authenticate(localizedReason: reason, sensitiveTransaction: true));
   runApp(MobiusApprove(c: c));
 }
 

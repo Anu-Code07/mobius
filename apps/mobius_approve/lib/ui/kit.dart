@@ -524,14 +524,15 @@ class _FingerprintApproveState extends State<FingerprintApprove> with TickerProv
 
   void _tap() {
     if (widget.busy) return;
+    widget.onTap(); // ask for Face ID first: the system prompt is what the user waits for
     HapticFeedback.mediumImpact();
-    _scan.forward(from: 0);
-    widget.onTap(); // the system prompt appears immediately; the scan plays underneath it
+    _scan.forward(from: 0); // the scan plays underneath it
   }
 
+  // Fires on touch-down (not on lift), so Face ID appears the moment a finger lands.
   @override
-  Widget build(BuildContext context) => GestureDetector(
-        onTap: _tap,
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (_) => _tap(),
         behavior: HitTestBehavior.opaque,
         child: AnimatedBuilder(
           animation: Listenable.merge([_scan, _idle, _shake]),

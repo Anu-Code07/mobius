@@ -120,9 +120,13 @@ class ApproveController extends ChangeNotifier {
   }
 
   /// Answer a request. Approving asks the owner first (throws [NotConfirmed] if they don't); rejecting never does.
-  Future<void> answer(ApprovalRequest r, bool approve) async {
+  /// [onDecided] runs as soon as the decision is final (after Face ID, before the network), so the UI can respond
+  /// at once; if sending then fails, this throws and the caller shows the error.
+  Future<void> answer(ApprovalRequest r, bool approve, {VoidCallback? onDecided}) async {
     if (approve && !await confirmOwner('Approve: ${r.summary}')) throw NotConfirmed();
-    if (_demo == null) await _ntfy(pairing!.base).publish(r.reply, await answerMessage(me!, r, approve));
+    final message = answerMessage(me!, r, approve);
+    onDecided?.call();
+    if (_demo == null) await _ntfy(pairing!.base).publish(r.reply, await message);
     answered.add(r.id);
     pending = pending.where((x) => x.id != r.id).toList();
     notifyListeners();
