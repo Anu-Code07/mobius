@@ -13,6 +13,10 @@ import { FixedApprover, Policy, DEFAULT_POLICY, type Approver, type ApprovalRequ
 import { Mobius } from '../src/infrastructure/registry.ts';
 import { MobiusAgentDriver } from '../src/execution/drivers/mobiusagent.ts';
 
+// Tests that point MOBIUS_HOME at a temp folder put back the runner's (never the real ~/.mobius).
+const HOME0 = process.env.MOBIUS_HOME;
+const restoreHome = () => { if (HOME0 === undefined) delete process.env.MOBIUS_HOME; else process.env.MOBIUS_HOME = HOME0; };
+
 const R = (x: number, y: number, w = 400, h = 100) => ({ x, y, width: w, height: h });
 
 /** AttackDevice plus driver ops: records every op that reached the "device". */
@@ -134,7 +138,7 @@ test('output files stay in the Mobius output folder', async () => {
     assert.equal(ok.args.output, join(home, 'outputs', 'x.bin'));
     writeFileSync(join(home, 'not-a-flow.json'), '{"steps":[]}');
     assert.equal((await call('mobius_replay_flow', { file: join(home, 'not-a-flow.json') })).error?.code, 'POLICY_BLOCKED', 'reads too');
-  } finally { delete process.env.MOBIUS_HOME; rmSync(home, { recursive: true }); }
+  } finally { restoreHome(); rmSync(home, { recursive: true }); }
 });
 
 test('record_flow_start (captures the user\'s own touches) needs approval', async () => {
@@ -164,7 +168,7 @@ test('after approval: kill switch re-checked, and a coordinate tap is re-validat
     const r2 = await c2('tap', { x: 100, y: 150 });
     assert.equal(r2.error?.code, 'STALE_ELEMENT');
     assert.deepEqual(d2.commits, []);
-  } finally { delete process.env.MOBIUS_HOME; rmSync(home, { recursive: true }); }
+  } finally { restoreHome(); rmSync(home, { recursive: true }); }
 });
 
 test('kill switch stops scrolls, nav keys and driver reads too', async () => {
@@ -179,7 +183,7 @@ test('kill switch stops scrolls, nav keys and driver reads too', async () => {
     assert.match((await call('press_key', { key: 'home' })).message, /Kill switch/);
     assert.match((await call('mobius_read_screen_text')).message ?? '', /Kill switch/);
     assert.deepEqual(d.keys, []);
-  } finally { delete process.env.MOBIUS_HOME; rmSync(home, { recursive: true }); }
+  } finally { restoreHome(); rmSync(home, { recursive: true }); }
 });
 
 test('a sideways scroll on a "slide to pay" screen is judged like a swipe', async () => {
@@ -389,5 +393,5 @@ test('pairing from the agent: the code goes to the user; the phone is saved only
   assert.equal(shown, ph.fingerprint(pub));
   assert.equal(ph.pairedPhones()[0]!.pub, pub);
   srv.closeAllConnections(); srv.close();
-  delete process.env.MOBIUS_HOME;
+  restoreHome();
 });

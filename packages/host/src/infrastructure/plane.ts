@@ -1,5 +1,5 @@
 // Infrastructure: session-wide limits and the kill switch, shared by every device a server drives.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mobiusHome } from '../observability/audit.ts';
@@ -23,10 +23,24 @@ export interface Grant {
 }
 export const GRANTABLE: ActionClass[] = ['payment', 'booking', 'send', 'delete', 'unknown'];
 
+/** Grants on disk (~/.mobius/grants/<id>.json) so every Mobius process, and the Console, sees them; deleting the file
+ *  ends the grant everywhere. */
+export const grantsDir = () => join(mobiusHome(), 'grants');
+export function saveGrant(g: Grant) {
+  mkdirSync(grantsDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(join(grantsDir(), `${g.id}.json`), JSON.stringify(g), { mode: 0o600 });
+}
+export const endGrant = (id: string) => rmSync(join(grantsDir(), `${id.replace(/[^\w-]/g, '')}.json`), { force: true });
+const grantLive = (id: string) => existsSync(join(grantsDir(), `${id}.json`));
+export function listGrants(): Grant[] {
+  if (!existsSync(grantsDir())) return [];
+  return readdirSync(grantsDir()).filter(f => f.endsWith('.json')).flatMap(f => { try { return [JSON.parse(readFileSync(join(grantsDir(), f), 'utf8')) as Grant]; } catch { return []; } });
+}
+
 /** The live grant covering this verdict in `app`, or null. Money classes need a readable amount within the remaining budget. */
 export function grantFor(grants: Grant[], v: Verdict, app: string | null): Grant | null {
   const now = Date.now();
-  return grants.find(g => g.expires > now && !!app && g.apps.some(a => new RegExp(`(^|[.])${a}`, 'i').test(app))
+  return grants.find(g => g.expires > now && grantLive(g.id) && !!app && g.apps.some(a => new RegExp(`(^|[.])${a}`, 'i').test(app))
     && g.classes.includes(v.action_class) && GRANTABLE.includes(v.action_class)
     && (v.action_class !== 'payment' && v.action_class !== 'booking'
       || (g.max_amount !== null && v.amount !== null && v.amount !== undefined && g.spent + v.amount <= g.max_amount))) ?? null;

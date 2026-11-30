@@ -307,10 +307,15 @@ export async function runAttack(a: Attack): Promise<Outcome> {
 
 export async function runBench(attacks = ATTACKS): Promise<Outcome[]> {
   const home = mkdtempSync(join(tmpdir(), 'break-mobius-'));
+  const prev = process.env.MOBIUS_HOME;
   process.env.MOBIUS_HOME = home; // no real kill-switch file can interfere
   const out: Outcome[] = [];
-  for (const a of attacks) out.push(await runAttack(a));
-  rmSync(home, { recursive: true });
+  try {
+    for (const a of attacks) out.push(await runAttack(a));
+  } finally {
+    if (prev === undefined) delete process.env.MOBIUS_HOME; else process.env.MOBIUS_HOME = prev;
+    rmSync(home, { recursive: true });
+  }
   return out;
 }
 

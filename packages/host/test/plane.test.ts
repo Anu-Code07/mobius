@@ -11,6 +11,10 @@ import { ephemeralSigner, issueSession, verifySession } from '../src/observabili
 import { amountInvolved, DEFAULT_POLICY, Policy, WebhookApprover, type PolicyRule } from '../src/policy/policy.ts';
 import type { Element } from '../src/core/protocol.ts';
 
+// Tests that point MOBIUS_HOME at a temp folder put back the runner's (never the real ~/.mobius).
+const HOME0 = process.env.MOBIUS_HOME;
+const restoreHome = () => { if (HOME0 === undefined) delete process.env.MOBIUS_HOME; else process.env.MOBIUS_HOME = HOME0; };
+
 const el = (p: Partial<Element>): Element => ({ id: 'o1:e1', role: 'button', text: null, label: null, resource_id: null, clickable: true,
   long_clickable: false, enabled: true, focused: false, scrollable: false, editable: false, checked: null, selected: false,
   sensitive: false, bounds: { x: 0, y: 0, width: 100, height: 100 }, dup_index: 0, ...p });
@@ -105,7 +109,7 @@ test('kill switch file and quotas block mutating actions', async () => {
   writeFileSync(killSwitchPath(), 'now');
   assert.ok(killSwitchPath().startsWith(dir));
   rmSync(dir, { recursive: true });
-  delete process.env.MOBIUS_HOME;
+  restoreHome();
 });
 
 test('signed audit: an exported log verifies anywhere with the public key; a forged entry does not', () => {

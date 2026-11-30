@@ -9,6 +9,10 @@ import { createServer } from '../src/interface/mcp.ts';
 import { FixedApprover, Policy } from '../src/policy/policy.ts';
 import { Mobius } from '../src/infrastructure/registry.ts';
 
+// Tests that point MOBIUS_HOME at a temp folder put back the runner's (never the real ~/.mobius).
+const HOME0 = process.env.MOBIUS_HOME;
+const restoreHome = () => { if (HOME0 === undefined) delete process.env.MOBIUS_HOME; else process.env.MOBIUS_HOME = HOME0; };
+
 const node = (p: Partial<RawNode>): RawNode => ({ cls: 'android.view.View', pkg: '', text: '', desc: '', resourceId: '', clickable: false,
   longClickable: false, enabled: true, focused: false, scrollable: false, checkable: false, checked: false, selected: false,
   password: false, bounds: { x: 0, y: 0, width: 100, height: 100 }, path: '0', children: [], ...p });
@@ -274,7 +278,7 @@ test('kill switch: `mobius stop` refuses every state-changing action', async () 
     assert.match(r.message, /Kill switch/);
     assert.deepEqual(fake.taps, []);
     assert.equal((await call('observe')).elements.length > 0, true, 'reading still works');
-  } finally { delete process.env.MOBIUS_HOME; rmSync(dir, { recursive: true }); }
+  } finally { restoreHome(); rmSync(dir, { recursive: true }); }
 });
 
 test('quota: actions beyond the session limit are refused', async () => {

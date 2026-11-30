@@ -12,6 +12,10 @@ import { AuditLog, verifyExport } from '../src/observability/audit.ts';
 import { issueSession, rotateInstallKey, signerFromKey, verifySession } from '../src/observability/signing.ts';
 import { FixedApprover, Policy } from '../src/policy/policy.ts';
 
+// Tests that point MOBIUS_HOME at a temp folder put back the runner's (never the real ~/.mobius).
+const HOME0 = process.env.MOBIUS_HOME;
+const restoreHome = () => { if (HOME0 === undefined) delete process.env.MOBIUS_HOME; else process.env.MOBIUS_HOME = HOME0; };
+
 const ADD = { x: 100, y: 600, width: 400, height: 120 };
 const tapAdd = async (engine: Awaited<ReturnType<typeof createEngine>>, device_id: string, agent: string, session?: any) => {
   const o = await engine.call('observe', { device_id }, agent, session);
@@ -58,7 +62,7 @@ test('sessions: a revoked session is refused before it expires', async () => {
     assert.equal(r.ok, false);
     assert.match(JSON.stringify(r.result), /revoked/);
     await engine.close();
-  } finally { rmSync(home, { recursive: true }); delete process.env.MOBIUS_HOME; }
+  } finally { rmSync(home, { recursive: true }); restoreHome(); }
 });
 
 test('key rotation: old entries still verify, old sessions die, a retired key cannot sign new entries', () => {
@@ -85,7 +89,7 @@ test('key rotation: old entries still verify, old sessions die, a retired key ca
     const r = verifyExport(rows.map(x => JSON.stringify(x)).join('\n'), audit.keyring());
     assert.equal(r.ok, false);
     assert.equal(r.broken_at, 'a4');
-  } finally { rmSync(home, { recursive: true }); delete process.env.MOBIUS_HOME; }
+  } finally { rmSync(home, { recursive: true }); restoreHome(); }
 });
 
 test('open_app waits for a slow cold launch instead of reporting failure (Scapia on iOS, live run)', async () => {

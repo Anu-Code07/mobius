@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { ActionResult, Element, Expect, Observation } from '../core/protocol.ts';
 import type { AuditLog } from '../observability/audit.ts';
-import { grantFor, isRevoked, killSwitchPath, newPlaneContext, type PlaneContext } from '../infrastructure/plane.ts';
+import { grantFor, isRevoked, saveGrant, killSwitchPath, newPlaneContext, type PlaneContext } from '../infrastructure/plane.ts';
 import { MobiusError, type Connector } from './connector.ts';
 import { AGENT_DIRECTED, buildObservation, HIDDEN_REMOVED, ObservationStore } from './observe.ts';
 import { amountCeiling, moneyOnScreen, newApprovalId, type Approver, type Policy, type PolicyContext, type Verdict } from '../policy/policy.ts';
@@ -202,7 +202,7 @@ export class DeviceSession {
     const capped = { ...v, amount: amountCeiling(v.amount, latest?.elements) };
     const g = grantFor(this.plane.grants, capped, req.app);
     if (g) {
-      if ((action_class === 'payment' || action_class === 'booking') && capped.amount) g.spent += capped.amount;
+      if ((action_class === 'payment' || action_class === 'booking') && capped.amount) { g.spent += capped.amount; saveGrant(g); }
       this.verdict = { ...v, decision: 'allow', reason: `grant ${g.id} "${g.goal}" (was: ${reason})`, rule_id: `grant.${g.id}` };
       return target;
     }

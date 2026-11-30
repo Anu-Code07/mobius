@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mobiusHome } from '../observability/audit.ts';
 import type { Element } from '../core/protocol.ts';
@@ -645,8 +645,19 @@ export function defaultApprover(): Approver {
 export class PreferPairedPhone implements Approver {
   private readonly fallback: Approver;
   constructor(fallback: Approver) { this.fallback = fallback; }
-  request(req: ApprovalRequest, timeoutS: number): Promise<ApprovalOutcome> {
-    return existsSync(phonesFile()) && pairedPhones().length ? new PhoneApprover().request(req, timeoutS) : this.fallback.request(req, timeoutS);
+  async request(req: ApprovalRequest, timeoutS: number): Promise<ApprovalOutcome> {
+    const phone = existsSync(phonesFile()) && pairedPhones().length > 0;
+    // While waiting, the request sits on the board (~/.mobius/pending) so the Console can show it, from any process.
+    const file = join(mobiusHome(), 'pending', `${req.id.replace(/[^\w-]/g, '')}.json`);
+    try {
+      mkdirSync(join(mobiusHome(), 'pending'), { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({ ...req, channel: phone ? 'phone' : 'default', since: new Date().toISOString(), expires: new Date(Date.now() + timeoutS * 1000).toISOString() }), { mode: 0o600 });
+    } catch { /* the board is a convenience; approvals never depend on it */ }
+    try {
+      return await (phone ? new PhoneApprover() : this.fallback).request(req, timeoutS);
+    } finally {
+      rmSync(file, { force: true });
+    }
   }
 }
 

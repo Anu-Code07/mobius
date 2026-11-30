@@ -18,7 +18,7 @@ import type { Element, Observation } from '../core/protocol.ts';
 import type { Mobius } from '../infrastructure/registry.ts';
 import { confirmDeviceOwner, EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
 import { fingerprint, pairedPhones, pairingState, startPairing } from '../policy/phone.ts';
-import { GRANTABLE, type Grant } from '../infrastructure/plane.ts';
+import { endGrant, GRANTABLE, saveGrant, type Grant } from '../infrastructure/plane.ts';
 import { sessionReport, testReport, type TestCheck } from '../observability/report.ts';
 
 type Handler = (a: any) => Promise<any>;
@@ -538,6 +538,7 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       if (out !== 'approved') throw new MobiusError(out === 'expired' ? 'APPROVAL_EXPIRED' : 'APPROVAL_REJECTED', `Task grant not approved: ${summary}`, { hint: 'Continue step by step; each sensitive step will ask.' });
       const g: Grant = { id, goal, apps, classes: allow, max_amount: max_amount ?? null, spent: 0, expires: Date.now() + minutes * 60_000 };
       mobius.plane.grants.push(g);
+      saveGrant(g);
       return json({ grant: g.id, goal, apps, allow, max_amount: g.max_amount, expires_at: new Date(g.expires).toISOString() });
     });
 
@@ -600,6 +601,7 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
   tool('end_grant', 'End Task Grant', 'End a task grant (or all of them) as soon as the task is done.', { grant: z.string().optional() },
     async ({ grant }: { grant?: string }) => {
       const before = mobius.plane.grants.length;
+      for (const g of mobius.plane.grants) if (grant === undefined || g.id === grant) endGrant(g.id);
       mobius.plane.grants = mobius.plane.grants.filter(g => grant !== undefined && g.id !== grant);
       return json({ ended: before - mobius.plane.grants.length });
     });
