@@ -45,6 +45,9 @@ class ApprovalRequest {
   DateTime get expires => DateTime.fromMillisecondsSinceEpoch(((raw['exp'] as num?) ?? 0).toInt() * 1000);
   bool get expired => DateTime.now().isAfter(expires);
 
+  /// The request's own link (what the notification opens).
+  String get link => 'mobius-approve://r?d=${base64Url.encode(utf8.encode(jsonEncode(raw))).replaceAll('=', '')}';
+
   /// From a `mobius-approve://r?d=<base64url JSON>` link; null if it isn't one.
   static ApprovalRequest? fromLink(String? link) {
     if (link == null) return null;

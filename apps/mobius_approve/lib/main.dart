@@ -12,6 +12,10 @@ import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 
 import 'app/controller.dart';
+import 'dart:io';
+
+import 'data/android_listener.dart';
+import 'data/notifier.dart';
 import 'data/store.dart';
 import 'domain/approval.dart';
 import 'ui/home_page.dart';
@@ -19,10 +23,13 @@ import 'ui/kit.dart';
 import 'ui/pair_page.dart';
 import 'ui/request_page.dart';
 
+final notifier = Notifier();
+
 void main() {
   SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light);
   final auth = LocalAuthentication(); // one instance, created before the first tap
-  final c = ApproveController(store: SecureStore(), confirmOwner: (reason) => auth.authenticate(localizedReason: reason, sensitiveTransaction: true));
+  final c = ApproveController(store: SecureStore(), confirmOwner: (reason) => auth.authenticate(localizedReason: reason, sensitiveTransaction: true),
+      onNewRequest: notifier.show);
   runApp(MobiusApprove(c: c));
 }
 
@@ -53,6 +60,13 @@ class _MobiusApproveState extends State<MobiusApprove> {
 
   Future<void> _start() async {
     await widget.c.load();
+    await notifier.init(_openLink); // a tapped notification opens its request, even if it launched the app
+    // Android: keep listening while the app is closed (start once paired, stop when unpaired).
+    if (Platform.isAndroid) {
+      Future<void> sync() async => widget.c.pairing != null ? AndroidListener.start(widget.c.pairing!) : AndroidListener.stop();
+      await sync();
+      widget.c.addListener(() { sync(); });
+    }
     final links = AppLinks();
     _links = links.uriLinkStream.listen((u) => _openLink(u.toString()));
     final first = await links.getInitialLink();
@@ -65,7 +79,12 @@ class _MobiusApproveState extends State<MobiusApprove> {
     if (r != null && widget.c.pairing != null && !widget.c.answered.contains(r.id)) _open(r);
   }
 
-  void _open(ApprovalRequest r) => _nav.currentState?.push(CupertinoPageRoute(fullscreenDialog: true, builder: (_) => RequestPage(c: widget.c, request: r)));
+  void _open(ApprovalRequest r) {
+    notifier.clear(r);
+    _push(r);
+  }
+
+  void _push(ApprovalRequest r) => _nav.currentState?.push(CupertinoPageRoute(fullscreenDialog: true, builder: (_) => RequestPage(c: widget.c, request: r)));
 
   @override
   void dispose() {

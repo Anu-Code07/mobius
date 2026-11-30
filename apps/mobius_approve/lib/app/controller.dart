@@ -13,9 +13,14 @@ import '../domain/approval.dart';
 class NotConfirmed implements Exception {}
 
 class ApproveController extends ChangeNotifier {
-  ApproveController({required this.store, required this.confirmOwner, Ntfy Function(String base)? ntfy, List<ApprovalRequest>? demo})
+  ApproveController({required this.store, required this.confirmOwner, Ntfy Function(String base)? ntfy, List<ApprovalRequest>? demo, this.onNewRequest})
       : _ntfy = ntfy ?? Ntfy.new,
         _demo = demo;
+
+  /// Called once for each request that appears after the first check (to notify the user).
+  final void Function(ApprovalRequest)? onNewRequest;
+  final _seen = <String>{};
+  bool _checkedOnce = false;
 
   final Store store;
 
@@ -77,6 +82,13 @@ class ApproveController extends ChangeNotifier {
     }
   }
 
+  /// Whether the user set up the ntfy app for closed-app notifications (they confirm it in the app).
+  Future<bool> notificationsOn() async => await store.read('ntfy_on') == '1';
+  Future<void> setNotificationsOn(bool on) async { on ? await store.write('ntfy_on', '1') : await store.delete('ntfy_on'); notifyListeners(); }
+
+  /// A plain message on this phone's topic: the ntfy app shows it, Mobius Approve ignores it (not a request).
+  Future<void> sendTestNotification() => _ntfy(pairing!.base).publish(pairing!.topic, 'Mobius Approve: notifications are on. Requests from your agent will appear like this.');
+
   Future<void> unpair() async {
     stopPolling();
     for (final k in ['topic', 'base']) {
@@ -111,6 +123,10 @@ class ApproveController extends ChangeNotifier {
         if (r == null || r.expired || answered.contains(r.id) || !seen.add(r.id)) continue;
         out.add(r);
       }
+      for (final r in out) {
+        if (_seen.add(r.id) && _checkedOnce) onNewRequest?.call(r);
+      }
+      _checkedOnce = true;
       pending = out;
       offline = false;
     } catch (_) {

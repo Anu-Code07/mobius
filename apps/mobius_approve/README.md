@@ -23,6 +23,11 @@ When something needs you, tap the notification, check what the agent is about to
 
 `mobius_pair_status` (or `mobius pair list`) shows paired phones; `mobius pair remove` unpairs them.
 
+## Notifications
+
+- **iPhone:** Mobius Approve notifies you itself while it's open or recently used. For notifications when it's closed, tap **Turn on notifications** on the home screen: it subscribes the free ntfy app (which has Apple push) to your pairing. With a paid Apple developer account, a small Mobius push service can replace ntfy.
+- **Android:** the app keeps listening in the background (Android shows a quiet "listening" notification) and notifies you even when it's closed. No ntfy needed.
+
 ## How it works
 
 - **Transport:** [ntfy](https://ntfy.sh) (ntfy.sh, or your own server via `MOBIUS_NTFY_URL`). No Mobius server.

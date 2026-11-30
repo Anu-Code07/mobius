@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app/controller.dart';
 import '../domain/approval.dart';
@@ -18,6 +19,32 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _lastCount = 0;
+  bool? _ntfyOn;
+
+  /// Closed-app notifications come through the ntfy app (it has Apple push). Subscribe it to this phone's topic.
+  Future<void> _turnOnNotifications() async {
+    final p = widget.c.pairing!;
+    final host = Uri.parse(p.base).host;
+    final opened = await launchUrl(Uri.parse('ntfy://$host/${p.topic}'), mode: LaunchMode.externalApplication).catchError((_) => false);
+    if (!mounted) return;
+    if (!opened) await Clipboard.setData(ClipboardData(text: p.topic));
+    if (!mounted) return;
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (sheet) => CupertinoActionSheet(
+        title: Text(opened ? 'Subscribe in ntfy' : 'Set up ntfy'),
+        message: Text(opened
+            ? 'In ntfy, confirm the subscription. Then send a test: it should pop up as a notification.'
+            : 'Install the free ntfy app, tap +, paste the topic (copied) and use server $host. Then send a test.'),
+        actions: [
+          if (!opened) CupertinoActionSheetAction(onPressed: () => launchUrl(Uri.parse('https://ntfy.sh/app'), mode: LaunchMode.externalApplication), child: const Text('Get the ntfy app')),
+          CupertinoActionSheetAction(onPressed: () async { HapticFeedback.lightImpact(); await widget.c.sendTestNotification(); }, child: const Text('Send a test notification')),
+          CupertinoActionSheetAction(isDefaultAction: true, onPressed: () async { Navigator.pop(sheet); await widget.c.setNotificationsOn(true); if (mounted) setState(() => _ntfyOn = true); }, child: const Text('It works')),
+        ],
+        cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(sheet), child: const Text('Later')),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -25,6 +52,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.c.startPolling();
     widget.c.addListener(_buzz);
+    // Android listens in the background itself; iOS needs the ntfy app for closed-app notifications.
+    if (!Platform.isAndroid) widget.c.notificationsOn().then((v) { if (mounted) setState(() => _ntfyOn = v); });
   }
 
   /// A new request arrives: a tap on the wrist, so to speak.
@@ -113,6 +142,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ]),
                           ),
                         ),
+                        if (_ntfyOn == false) ...[
+                          const SizedBox(height: 14),
+                          Reveal(
+                            delay: 120,
+                            child: Glass(
+                              onTap: _turnOnNotifications,
+                              border: sign.withValues(alpha: .45),
+                              child: Row(children: [
+                                const Icon(CupertinoIcons.bell_fill, color: sign, size: 26),
+                                const SizedBox(width: 14),
+                                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Text('Turn on notifications', style: body(15.5, w: FontWeight.w700, c: ink)),
+                                  Text('So you hear about requests even when this app is closed', style: body(13, c: ink3)),
+                                ])),
+                                const Icon(CupertinoIcons.chevron_forward, color: ink3, size: 18),
+                              ]),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 28),
                         Row(children: [
                           Text('Waiting for you', style: display(18, w: 650)),
