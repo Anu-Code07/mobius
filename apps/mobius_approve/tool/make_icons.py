@@ -11,8 +11,8 @@ from PIL import Image, ImageDraw, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "..", "..", "drivers", "mobiusagent-driver", "ios-agent"))
-import brand  # noqa: E402  (the Mobius loop and gradient)
+sys.path.insert(0, HERE)
+import brand  # noqa: E402  (the Mobius loop and gradient, copied from the Mobius Agent icon)
 
 S = brand.S
 
