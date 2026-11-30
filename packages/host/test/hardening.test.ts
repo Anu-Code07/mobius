@@ -288,3 +288,56 @@ test('phone approvals (ntfy): the tapped button decides; a forged or missing ans
   srv.closeAllConnections(); srv.close();
   assert.equal(await new NtfyApprover('t', base).request(req, 2), 'rejected', 'server down: fail closed');
 });
+
+test('Mobius Approve: pairing over a code; only answers signed by the paired phone count', async () => {
+  const { createServer: http } = await import('node:http');
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const ph = await import('../src/policy/phone.ts');
+  const topics = new Map<string, string[]>(); // ntfy's cache: topic -> messages
+  const post = (t: string, m: string) => topics.set(t, [...(topics.get(t) ?? []), m]);
+  let onPublish: (msg: any) => void = () => {};
+  const srv = http((rq, rs) => {
+    let b = ''; rq.on('data', c => (b += c)); rq.on('end', () => {
+      const m = /^\/([\w-]+)\/json\?poll=1/.exec(rq.url ?? '');
+      if (rq.method === 'GET' && m) return void rs.end((topics.get(m[1]!) ?? []).map(x => JSON.stringify({ event: 'message', message: x, id: 'x', time: 0 }) + '\n').join(''));
+      if (rq.method === 'POST' && rq.url === '/') { const j = JSON.parse(b); post(j.topic, j.message); onPublish(j); return void rs.end('{}'); }
+      if (rq.method === 'POST') { post(rq.url!.slice(1), b); return void rs.end('{}'); }
+      rs.writeHead(404).end();
+    });
+  });
+  await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  const phoneKey = generateKeyPairSync('ed25519');
+  const pub = (phoneKey.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).subarray(12).toString('base64');
+
+  // Pairing: the phone posts its key on the code's topic; Mobius sees it and answers with the long-term topic.
+  const code = ph.pairingCode();
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  setTimeout(() => post(ph.pairingTopic(code.toLowerCase()), JSON.stringify({ t: 'hello', pub, name: 'Test iPhone' })), 50);
+  const got = await ph.waitForPhone(base, code, 10);
+  assert.equal(got?.pub, pub);
+  const topic = ph.newPhoneTopic();
+  assert.ok(await ph.confirmPairing(base, code, topic));
+  assert.match(topics.get(ph.pairingTopic(code))!.at(-1)!, new RegExp(topic));
+  const phones = [{ name: 'Test iPhone', pub, topic, base, paired_at: '' }];
+
+  // The phone: reads the request from the notification link and answers, signed with its key (or a forger's).
+  let mode: 'approve' | 'reject' | 'forged' | 'wrong-nonce' | 'unsigned' | 'none' = 'approve';
+  const forger = generateKeyPairSync('ed25519');
+  onPublish = j => {
+    if (j.topic !== topic || mode === 'none') return;
+    const p = JSON.parse(Buffer.from(new URL(j.click).searchParams.get('d')!, 'base64url').toString());
+    const decision = mode === 'reject' ? 'reject' : 'approve';
+    const nonce = mode === 'wrong-nonce' ? 'x' + p.nonce : p.nonce;
+    const sig = mode === 'unsigned' ? '' : sign(null, Buffer.from(ph.signedText(p.id, nonce, decision, p.summary)), mode === 'forged' ? forger.privateKey : phoneKey.privateKey).toString('base64');
+    setTimeout(() => post(p.reply, JSON.stringify({ t: 'ans', id: p.id, nonce, decision, sig })), 30);
+  };
+  const a = new ph.PhoneApprover(() => phones);
+  const req = { id: 'apr_1', device_id: 'iphone', app: 'in.swiggy', tool: 'tap', summary: 'tap "Pay ₹128"', reason: 'payment', action_class: 'payment' as const };
+  assert.equal(await a.request(req, 10), 'approved');
+  mode = 'reject'; assert.equal(await a.request({ ...req, id: 'apr_2' }, 10), 'rejected');
+  for (const m of ['forged', 'wrong-nonce', 'unsigned', 'none'] as const) { mode = m; assert.equal(await a.request({ ...req, id: `apr_${m}` }, 2), 'expired', `${m}: ignored, no approval`); }
+  // The signature covers the exact wording: an approval for "Pay ₹128" can't be replayed onto "Pay ₹9,999".
+  assert.equal(ph.verifyAnswer(pub, ph.signedText('apr_1', 'n', 'approve', 'tap "Pay ₹9,999"'), sign(null, Buffer.from(ph.signedText('apr_1', 'n', 'approve', 'tap "Pay ₹128"')), phoneKey.privateKey).toString('base64')), false);
+  srv.closeAllConnections(); srv.close();
+});

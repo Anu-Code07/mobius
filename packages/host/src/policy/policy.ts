@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mobiusHome } from '../observability/audit.ts';
 import type { Element } from '../core/protocol.ts';
+import { pairedPhones, phonesFile, PhoneApprover } from './phone.ts';
 
 export type Decision = 'allow' | 'approval_required' | 'blocked';
 
@@ -634,6 +635,8 @@ export function defaultApprover(): Approver {
   if (fixed === 'approved' || fixed === 'rejected' || fixed === 'expired') return new FixedApprover(fixed);
   const hook = process.env.MOBIUS_APPROVAL_WEBHOOK;
   if (hook) return new WebhookApprover(hook, process.env.MOBIUS_APPROVAL_TOKEN);
+  // A phone paired with Mobius Approve (signed answers) wins over a plain ntfy topic.
+  if (existsSync(phonesFile()) && pairedPhones().length) return new PhoneApprover();
   const topic = ntfyTopic();
   if (topic) return new NtfyApprover(topic, process.env.MOBIUS_NTFY_URL, process.env.MOBIUS_NTFY_TOKEN);
   return process.platform === 'darwin' ? new MacDialogApprover(loadPolicy(policyFile()).approval_auth) : new DenyApprover();

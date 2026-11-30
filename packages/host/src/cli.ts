@@ -79,6 +79,7 @@ Usage: npx -y @anuraghq/mobius <command>
   doctor                      Check your setup: Node, driver, Android, iOS
   setup-ios                   Build and sign the iOS runner once (finds your Apple team)
   serve [--port 7777]         REST API with the same engine
+  pair [list | remove]        Pair a phone running Mobius Approve: signed approvals with Face ID / fingerprint
   phone [off]                 Approve actions from your phone (ntfy push with Approve / Reject)
   stop | resume               Kill switch: refuse, or allow again, every agent action
   audit verify | export       Check or print the signed audit log
@@ -401,6 +402,32 @@ if (cmd === 'mcp') {
 } else if (cmd === 'setup-ios') {
   // One-time iOS setup: build, patch, sign and install the Mobius Agent runner with your Apple developer team.
   process.exit(await setupIos());
+} else if (cmd === 'pair') {
+  // Pair a phone running Mobius Approve: approvals then go to it, and only answers signed by its key count.
+  const ph = await import('./policy/phone.ts');
+  const { confirmDeviceOwner } = await import('./policy/policy.ts');
+  if (process.argv[3] === 'list') { for (const p of ph.pairedPhones()) say(`${p.name}  ${ph.fingerprint(p.pub)}  paired ${p.paired_at}`); process.exit(0); }
+  if (process.argv[3] === 'remove') { ph.savePhones([]); say('All phones unpaired. Approvals go back to the Mac dialog (or `mobius phone`).'); process.exit(0); }
+  // A person must be at this terminal: an agent running commands has no TTY to answer the prompt below.
+  if (!process.stdin.isTTY) { say('Run `mobius pair` yourself in a terminal: pairing needs a person at the keyboard.'); process.exit(2); }
+  const base = (process.env.MOBIUS_NTFY_URL ?? 'https://ntfy.sh').replace(/\/$/, '');
+  const code = ph.pairingCode();
+  say(`Pair a phone with Mobius Approve\n\n  1. Install the "ntfy" app and Mobius Approve on the phone.\n  2. In Mobius Approve, tap Pair and enter this code:\n\n         ${code}\n${base !== 'https://ntfy.sh' ? `     (server: ${base})\n` : ''}\nWaiting for the phone (5 minutes)...`);
+  const phone = await ph.waitForPhone(base, code, 300);
+  if (!phone) { say('No phone answered. Run `mobius pair` again.'); process.exit(1); }
+  const fp = ph.fingerprint(phone.pub);
+  say(`\n"${phone.name}" wants to approve your agent's actions.\nKey fingerprint: ${fp}\nCheck the phone shows exactly the same fingerprint.`);
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const yes = /^y(es)?$/i.test((await rl.question('Pair this phone? [y/N] ')).trim());
+  rl.close();
+  if (!yes) { say('Not paired.'); process.exit(1); }
+  if (process.platform === 'darwin' && !(await confirmDeviceOwner(`pair "${phone.name}" to approve AI agent actions`))) { say('Touch ID / password not confirmed. Not paired.'); process.exit(1); }
+  const topic = ph.newPhoneTopic();
+  if (!(await ph.confirmPairing(base, code, topic))) { say('Could not reach the phone. Not paired.'); process.exit(1); }
+  ph.savePhones([...ph.pairedPhones().filter(p => p.pub !== phone.pub), { name: phone.name, pub: phone.pub, topic, base, paired_at: new Date().toISOString() }]);
+  say(`✓ Paired "${phone.name}" (${fp}). Approvals now go to the phone; only answers signed by it count.\n  Restart your agent so Mobius picks it up. \`mobius pair list\` / \`mobius pair remove\`.`);
+  process.exit(0);
 } else if (cmd === 'phone') {
   // Approvals on your phone through ntfy: a random topic only your phone subscribes to, then one test approval.
   if (process.argv[3] === 'off') { rmSync(ntfyTopicFile(), { force: true }); say('Phone approvals off: approvals go back to the Mac dialog.'); process.exit(0); }
