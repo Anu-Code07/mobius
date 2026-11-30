@@ -7,6 +7,7 @@
 //
 // Pairing: `mobius pair` shows a one-time code; the phone posts its public key on a topic derived from the code; the
 // human checks the fingerprint matches on both screens and confirms on the Mac with Touch ID or the login password.
+import { execFile } from 'node:child_process';
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -124,3 +125,40 @@ export async function confirmPairing(base: string, code: string, topic: string):
   return r.ok;
 }
 export const newPhoneTopic = () => `mobius-${randomBytes(18).toString('base64url').replace(/[-_]/g, 'x')}`;
+
+/** The Mac dialog that confirms a pairing: shows the phone's name and fingerprint; "Cancel" is the default. */
+export function confirmPairingDialog(name: string, fp: string, timeoutS = 120): Promise<boolean> {
+  if (process.platform !== 'darwin') return Promise.resolve(false);
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const msg = `"${name}" wants to approve your AI agent's actions.\n\nKey fingerprint: ${fp}\n\nPair only if Mobius Approve on your phone shows exactly the same fingerprint. You'll confirm with Touch ID or your password next.`;
+  const script = `display dialog "${esc(msg)}" with title "Pair a phone with Mobius" buttons {"Cancel", "Pair"} default button "Cancel" cancel button "Cancel" with icon caution giving up after ${timeoutS}`;
+  return new Promise(res => execFile('osascript', ['-e', script], { timeout: (timeoutS + 5) * 1000 }, (err, out) => res(!err && /button returned:Pair/.test(out) && !/gave up:true/.test(out))));
+}
+
+/** One pairing at a time, for the MCP tool: started, then completed in the background with the Mac dialog + Touch ID. */
+export interface PairingState { code: string; status: 'waiting_for_phone' | 'confirm_on_mac' | 'paired' | 'failed'; phone?: string; fingerprint?: string; detail?: string; started: string }
+let current: PairingState | null = null;
+export const pairingState = () => current;
+
+/** Start pairing: returns the code to type into the app at once; the rest happens in the background. */
+export function startPairing(confirmOwner: (reason: string) => Promise<boolean>, base = (process.env.MOBIUS_NTFY_URL ?? 'https://ntfy.sh').replace(/\/$/, ''),
+  dialog: (name: string, fp: string) => Promise<boolean> = confirmPairingDialog, waitS = 300): PairingState {
+  if (current && (current.status === 'waiting_for_phone' || current.status === 'confirm_on_mac')) return current;
+  const state: PairingState = { code: pairingCode(), status: 'waiting_for_phone', started: new Date().toISOString() };
+  current = state;
+  (async () => {
+    const phone = await waitForPhone(base, state.code, waitS);
+    if (!phone) { Object.assign(state, { status: 'failed', detail: 'No phone entered the code within 5 minutes.' }); return; }
+    const fp = fingerprint(phone.pub);
+    Object.assign(state, { status: 'confirm_on_mac', phone: phone.name, fingerprint: fp });
+    // A person must confirm on the Mac, then prove it's them: an agent can click a dialog but can't fake Touch ID.
+    if (!(await dialog(phone.name, fp)) || !(await confirmOwner(`pair "${phone.name}" to approve AI agent actions`))) {
+      Object.assign(state, { status: 'failed', detail: 'Not confirmed on the Mac.' }); return;
+    }
+    const topic = newPhoneTopic();
+    if (!(await confirmPairing(base, state.code, topic))) { Object.assign(state, { status: 'failed', detail: `Could not reach ${base}.` }); return; }
+    savePhones([...pairedPhones().filter(p => p.pub !== phone.pub), { name: phone.name, pub: phone.pub, topic, base, paired_at: new Date().toISOString() }]);
+    state.status = 'paired';
+  })().catch(e => Object.assign(state, { status: 'failed', detail: String((e as Error).message ?? e) }));
+  return state;
+}

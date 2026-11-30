@@ -635,11 +635,19 @@ export function defaultApprover(): Approver {
   if (fixed === 'approved' || fixed === 'rejected' || fixed === 'expired') return new FixedApprover(fixed);
   const hook = process.env.MOBIUS_APPROVAL_WEBHOOK;
   if (hook) return new WebhookApprover(hook, process.env.MOBIUS_APPROVAL_TOKEN);
-  // A phone paired with Mobius Approve (signed answers) wins over a plain ntfy topic.
-  if (existsSync(phonesFile()) && pairedPhones().length) return new PhoneApprover();
   const topic = ntfyTopic();
-  if (topic) return new NtfyApprover(topic, process.env.MOBIUS_NTFY_URL, process.env.MOBIUS_NTFY_TOKEN);
-  return process.platform === 'darwin' ? new MacDialogApprover(loadPolicy(policyFile()).approval_auth) : new DenyApprover();
+  const fallback = topic ? new NtfyApprover(topic, process.env.MOBIUS_NTFY_URL, process.env.MOBIUS_NTFY_TOKEN)
+    : process.platform === 'darwin' ? new MacDialogApprover(loadPolicy(policyFile()).approval_auth) : new DenyApprover();
+  return new PreferPairedPhone(fallback);
+}
+
+/** A phone paired with Mobius Approve (signed answers) takes over as soon as it's paired, no restart; else `fallback`. */
+export class PreferPairedPhone implements Approver {
+  private readonly fallback: Approver;
+  constructor(fallback: Approver) { this.fallback = fallback; }
+  request(req: ApprovalRequest, timeoutS: number): Promise<ApprovalOutcome> {
+    return existsSync(phonesFile()) && pairedPhones().length ? new PhoneApprover().request(req, timeoutS) : this.fallback.request(req, timeoutS);
+  }
 }
 
 export const newApprovalId = () => `apr_${randomUUID().slice(0, 8)}`;

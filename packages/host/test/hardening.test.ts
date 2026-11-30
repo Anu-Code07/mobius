@@ -341,3 +341,53 @@ test('Mobius Approve: pairing over a code; only answers signed by the paired pho
   assert.equal(ph.verifyAnswer(pub, ph.signedText('apr_1', 'n', 'approve', 'tap "Pay ₹9,999"'), sign(null, Buffer.from(ph.signedText('apr_1', 'n', 'approve', 'tap "Pay ₹128"')), phoneKey.privateKey).toString('base64')), false);
   srv.closeAllConnections(); srv.close();
 });
+
+test('pairing from the agent: the code goes to the user; the phone is saved only after the Mac dialog AND Touch ID', async () => {
+  const { createServer: http } = await import('node:http');
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const ph = await import('../src/policy/phone.ts');
+  process.env.MOBIUS_HOME = mkdtempSync(join(tmpdir(), 'mobius-pair-'));
+  const topics = new Map<string, string[]>();
+  const srv = http((rq, rs) => {
+    let b = ''; rq.on('data', c => (b += c)); rq.on('end', () => {
+      const m = /^\/([\w-]+)\/json\?poll=1/.exec(rq.url ?? '');
+      if (m) return void rs.end((topics.get(m[1]!) ?? []).map(x => JSON.stringify({ event: 'message', message: x }) + '\n').join(''));
+      if (rq.method === 'POST' && rq.url === '/') { const j = JSON.parse(b); topics.set(j.topic, [...(topics.get(j.topic) ?? []), j.message]); return void rs.end('{}'); }
+      rs.writeHead(404).end();
+    });
+  });
+  await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  const pub = (generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }) as Buffer).subarray(12).toString('base64');
+  const phoneSays = (code: string) => topics.set(ph.pairingTopic(code), [JSON.stringify({ t: 'hello', pub, name: 'Test iPhone' })]);
+  const until = async (f: () => boolean) => { for (let i = 0; i < 100 && !f(); i++) await new Promise(r => setTimeout(r, 50)); };
+
+  // Dialog OK but Touch ID refused: not paired.
+  let st = ph.startPairing(async () => false, base, async () => true, 5);
+  phoneSays(st.code);
+  await until(() => st.status === 'failed');
+  assert.equal(st.status, 'failed');
+  assert.equal(ph.pairedPhones().length, 0);
+
+  // Dialog cancelled: not paired, Touch ID never asked.
+  let owner = 0;
+  st = ph.startPairing(async () => { owner++; return true; }, base, async () => false, 5);
+  phoneSays(st.code);
+  await until(() => st.status === 'failed');
+  assert.equal(owner, 0);
+  assert.equal(ph.pairedPhones().length, 0);
+
+  // Both confirmed: paired, and the dialog was shown the phone's real fingerprint.
+  let shown = '';
+  st = ph.startPairing(async () => true, base, async (_n, fp) => { shown = fp; return true; }, 5);
+  phoneSays(st.code);
+  await until(() => st.status === 'paired');
+  assert.equal(st.status, 'paired');
+  assert.equal(shown, ph.fingerprint(pub));
+  assert.equal(ph.pairedPhones()[0]!.pub, pub);
+  srv.closeAllConnections(); srv.close();
+  delete process.env.MOBIUS_HOME;
+});

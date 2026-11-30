@@ -16,7 +16,8 @@ import { scrub } from '../execution/observe.ts';
 import { center } from '../execution/session.ts';
 import type { Element, Observation } from '../core/protocol.ts';
 import type { Mobius } from '../infrastructure/registry.ts';
-import { EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
+import { confirmDeviceOwner, EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
+import { fingerprint, pairedPhones, pairingState, startPairing } from '../policy/phone.ts';
 import { GRANTABLE, type Grant } from '../infrastructure/plane.ts';
 import { sessionReport, testReport, type TestCheck } from '../observability/report.ts';
 
@@ -577,6 +578,24 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
     argsSchema: { goal: z.string().describe('What to test, e.g. "Log in with the demo account and reach the home screen"'), app: z.string().optional().describe('App id to test'), device: z.string().optional().describe('Device id (default: the only device)') } },
     ({ goal, app, device }: { goal: string; app?: string; device?: string }) => ({ messages: [{ role: 'user' as const, content: { type: 'text' as const, text:
       `Run a test with Mobius${device ? ` on device ${device}` : ''}${app ? ` against ${app}` : ''}.\nGoal: ${goal}\n\n1. Call mobius_test_start with a short name and this goal.\n2. ${app ? `Launch ${app}, then do` : 'Do'} the steps like a user would (observe → one action → check the result).\n3. After each step that should change something, verify it with mobius_assert_on_screen (texts that must be present / absent).\n4. Call mobius_test_finish with passed true/false and a one-line summary. Report the verdict and the report path.\nDo not pay, send messages or change accounts unless the goal says so; Mobius will ask the user if a step needs it.` } }] }));
+
+  // Pair a phone running Mobius Approve. The agent only gets the code; the person confirms on the Mac (dialog with the
+  // fingerprint, then Touch ID / password), so an agent can't pair a phone of its own.
+  tool('pair_phone', 'Pair Phone', 'Pair the user\'s phone running the Mobius Approve app, so approvals go to it (Face ID / fingerprint, signed answers). Returns a code: tell the user to enter it in the app. Their Mac then shows the phone\'s fingerprint; they check it matches the app and confirm with Touch ID or their password. Check progress with mobius_pair_status.',
+    {},
+    async () => {
+      if (process.platform !== 'darwin') throw new MobiusError('UNSUPPORTED_CAPABILITY', 'Pairing from the agent needs macOS (it confirms with Touch ID).', { hint: 'Run `npx -y @anuraghq/mobius pair` in a terminal instead.' });
+      const st = startPairing(confirmDeviceOwner);
+      mobius.audit.record({ action_id: `pair_${randomUUID().slice(0, 8)}`, device_id: 'host', tool: 'pair_phone', params: {}, status: 'started', error_code: null,
+        duration_ms: 0, agent: mobius.plane.agent(), session_id: mobius.plane.session_id, decision: 'approval_required', rule_id: 'governance.pair_phone', action_class: 'account', amount: null });
+      return json({ code: st.code, status: st.status, tell_the_user: `Open Mobius Approve on your phone and enter the code ${st.code}. Your Mac will then show the phone's fingerprint: check it matches the app, click Pair, and confirm with Touch ID.` });
+    });
+  tool('pair_status', 'Pair Status', 'Progress of the current phone pairing, and the phones already paired.', {},
+    async () => {
+      const st = pairingState();
+      return json({ pairing: st ? { status: st.status, phone: st.phone ?? null, fingerprint: st.fingerprint ?? null, detail: st.detail ?? null } : null,
+        paired_phones: pairedPhones().map(p => ({ name: p.name, fingerprint: fingerprint(p.pub), paired_at: p.paired_at })) });
+    }, true);
 
   tool('end_grant', 'End Task Grant', 'End a task grant (or all of them) as soon as the task is done.', { grant: z.string().optional() },
     async ({ grant }: { grant?: string }) => {
