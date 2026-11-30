@@ -71,7 +71,7 @@ class ApproveController extends ChangeNotifier {
         }
         await Future<void>.delayed(const Duration(seconds: 2));
       }
-      return cancelled?.call() ?? false ? 'Cancelled.' : 'Your Mac didn\'t confirm in time. Run `mobius pair` again.';
+      return cancelled?.call() ?? false ? 'Cancelled.' : 'Your computer didn\'t confirm in time. Ask your agent to pair again.';
     } catch (_) {
       return 'Couldn\'t reach $base. Check your connection.';
     }
