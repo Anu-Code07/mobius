@@ -1,7 +1,7 @@
 name: Driver builds
 on:
   push:
-    branches: [main]
+    branches: [main, "gtm-*"]
     paths: ['drivers/mobiusagent-driver/**', '.github/workflows/driver.yml']
   pull_request:
     paths: ['drivers/mobiusagent-driver/**', '.github/workflows/driver.yml']
