@@ -34,10 +34,10 @@ Part of the [Mobius docs](../README.md).
 
 **Agents:**
 ```bash
-claude mcp add mobius -- npx -y @anuraghq/mobius@0.8.1 mcp
+claude mcp add mobius -- npx -y @anuraghq/mobius@0.8.2 mcp
 ```
 ```json
-{ "mcpServers": { "mobius": { "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.1", "mcp"] } } }
+{ "mcpServers": { "mobius": { "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.2", "mcp"] } } }
 ```
 
 Ask for something:

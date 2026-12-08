@@ -2,7 +2,7 @@
 
 Versions of `@anuraghq/mobius`, newest first. Reconstructed from the git history for releases before 0.8.2.
 
-## Unreleased
+## 0.8.2 (2026-12-08)
 
 - Policy gate: `mobius_fill_text` with a newline and `mobius_press_keys` are gated like submits.
 - Policy: amounts written in locale formats are parsed correctly for amount rules and grant budgets.

@@ -58,26 +58,26 @@ Paste this into Claude Code, Cursor or any agent with a terminal:
 `init` above configures every client it finds. To add Mobius to one client by hand, the standard config is:
 
 ```json
-{ "mcpServers": { "mobius": { "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.1", "mcp"] } } }
+{ "mcpServers": { "mobius": { "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.2", "mcp"] } } }
 ```
 
 <details><summary>Claude Code</summary>
 
 ```bash
-claude mcp add mobius -s user -- npx -y @anuraghq/mobius@0.8.1 mcp
+claude mcp add mobius -s user -- npx -y @anuraghq/mobius@0.8.2 mcp
 ```
 </details>
 
 <details><summary>Codex</summary>
 
 ```bash
-codex mcp add mobius -- npx -y @anuraghq/mobius@0.8.1 mcp
+codex mcp add mobius -- npx -y @anuraghq/mobius@0.8.2 mcp
 ```
 Or in `~/.codex/config.toml`:
 ```toml
 [mcp_servers.mobius]
 command = "npx"
-args = ["-y", "@anuraghq/mobius@0.8.1", "mcp"]
+args = ["-y", "@anuraghq/mobius@0.8.2", "mcp"]
 ```
 </details>
 
@@ -90,7 +90,7 @@ Use the button above, or add the standard config to `~/.cursor/mcp.json`.
 
 Use the button above, or add to your user `mcp.json` (Command Palette → "MCP: Open User Configuration"):
 ```json
-{ "servers": { "mobius": { "type": "stdio", "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.1", "mcp"] } } }
+{ "servers": { "mobius": { "type": "stdio", "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.2", "mcp"] } } }
 ```
 </details>
 
@@ -102,7 +102,7 @@ Add the standard config to `claude_desktop_config.json` (Settings → Developer 
 <details><summary>Gemini CLI</summary>
 
 ```bash
-gemini mcp add -s user mobius npx -y @anuraghq/mobius@0.8.1 mcp
+gemini mcp add -s user mobius npx -y @anuraghq/mobius@0.8.2 mcp
 ```
 </details>
 
@@ -115,17 +115,17 @@ Add the standard config to `~/.codeium/windsurf/mcp_config.json`, `~/.kiro/setti
 
 In `~/.copilot/mcp-config.json`:
 ```json
-{ "mcpServers": { "mobius": { "type": "local", "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.1", "mcp"], "tools": ["*"] } } }
+{ "mcpServers": { "mobius": { "type": "local", "command": "npx", "args": ["-y", "@anuraghq/mobius@0.8.2", "mcp"], "tools": ["*"] } } }
 ```
 </details>
 
 <details><summary>Amp, Goose, opencode, Cline and others</summary>
 
-Amp: `amp mcp add mobius -- npx -y @anuraghq/mobius@0.8.1 mcp`. Goose: the button above. opencode, in `~/.config/opencode/opencode.json`:
+Amp: `amp mcp add mobius -- npx -y @anuraghq/mobius@0.8.2 mcp`. Goose: the button above. opencode, in `~/.config/opencode/opencode.json`:
 ```json
-{ "mcp": { "mobius": { "type": "local", "command": ["npx", "-y", "@anuraghq/mobius@0.8.1", "mcp"], "enabled": true } } }
+{ "mcp": { "mobius": { "type": "local", "command": ["npx", "-y", "@anuraghq/mobius@0.8.2", "mcp"], "enabled": true } } }
 ```
-Any other MCP client: the standard config, command `npx -y @anuraghq/mobius@0.8.1 mcp`.
+Any other MCP client: the standard config, command `npx -y @anuraghq/mobius@0.8.2 mcp`.
 </details>
 
 `init` writes the same pinned command (`npx -y @anuraghq/mobius@<version> mcp`), so your agent never picks up a new release behind your back. `npx -y @anuraghq/mobius@latest upgrade` moves to a newer one.
@@ -161,7 +161,7 @@ Ask for something:
 
 ## Coming from mobile-mcp
 
-Swap the server command for `npx -y @anuraghq/mobius@0.8.1 mcp`. The `mobius_*` tools take the same arguments as mobile-mcp's `mobile_*` tools; set `MOBIUS_MOBILE_ALIASES=1` to also register them under their `mobile_*` names, so existing prompts keep working. Every call now goes through Mobius's policy, approvals and audit.
+Swap the server command for `npx -y @anuraghq/mobius@0.8.2 mcp`. The `mobius_*` tools take the same arguments as mobile-mcp's `mobile_*` tools; set `MOBIUS_MOBILE_ALIASES=1` to also register them under their `mobile_*` names, so existing prompts keep working. Every call now goes through Mobius's policy, approvals and audit.
 
 ---
 
@@ -252,7 +252,7 @@ Run plain-English tests on an Android emulator in GitHub Actions. Mobius install
   with:
     apk: app/build/outputs/apk/debug/app-debug.apk
     app-id: com.example.app
-    mobius-version: '0.8.1'           # optional; defaults to the version at the action's ref
+    mobius-version: '0.8.2'           # optional; defaults to the version at the action's ref
     tests: tests/mobius.txt          # one goal per line, or a single goal, or tests.json
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```

@@ -5,13 +5,13 @@
   "description": "Let AI agents use a real iPhone or Android phone safely: payments, bookings and messages wait for your approval.",
   "repository": { "url": "https://github.com/Anu-Code07/mobius", "source": "github" },
   "websiteUrl": "https://anu-code07.github.io/mobius/",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@anuraghq/mobius",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "transport": { "type": "stdio" },
       "packageArguments": [{ "type": "positional", "value": "mcp" }]
     }
