@@ -2,6 +2,7 @@
 // Android: stock adb + an on-device helper. iOS: WebDriverAgent over usbmuxd (once built with ios-agent/setup.sh).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,11 +11,16 @@ import type { Capability, Framework, Key } from '../../core/protocol.ts';
 import { MobiusError, type Connector, type DeviceInfo, type Direction, type RawNode, type RawScreen, type TapMode } from '../connector.ts';
 import { detectAndroidFramework, toRawNode } from './nodes.ts';
 
-/** The driver binary: $MOBIUS_DRIVER_BIN, the one bundled in the npm package for this platform, or a source build. */
+/**
+ * The driver binary: $MOBIUS_DRIVER_BIN, the platform package npm installed (@anuraghq/mobius-driver-<os>-<cpu>, an
+ * optional dependency), one bundled in bin/ (older packages), or a source build.
+ */
 export const driverPath = () => {
   if (process.env.MOBIUS_DRIVER_BIN) return process.env.MOBIUS_DRIVER_BIN;
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  try { return createRequire(import.meta.url).resolve(`@anuraghq/mobius-driver-${process.platform}-${process.arch}/bin/mobiusagent-driver${exe}`); } catch { /* not installed for this platform */ }
   const bundled = fileURLToPath(new URL(`../../../bin/mobiusagent-driver-${process.platform}-${process.arch}`, import.meta.url));
-  return existsSync(bundled) ? bundled : fileURLToPath(new URL('../../../../../drivers/mobiusagent-driver/target/release/mobiusagent-driver', import.meta.url));
+  return existsSync(bundled) ? bundled : fileURLToPath(new URL(`../../../../../drivers/mobiusagent-driver/target/release/mobiusagent-driver${exe}`, import.meta.url));
 };
 /** The driver binary is built (`cargo build --release` in drivers/mobiusagent-driver). */
 export const driverBuilt = () => existsSync(driverPath());
@@ -32,12 +38,18 @@ export class MobiusAgentDriver {
   private waiting = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
 
   private start() {
-    // stderr is not read: a full pipe would stall the driver.
-    const p = spawn(driverPath(), [], { stdio: ['pipe', 'pipe', 'ignore'] });
-    // Every call in flight when the driver dies (killed after a timeout, crashed) may or may not have reached the device.
+    const p = spawn(driverPath(), [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    // stderr is always drained (a full pipe would stall the driver); its last lines go into errors when the driver dies.
+    const tail: string[] = [];
+    createInterface({ input: p.stderr! }).on('line', l => {
+      tail.push(l); if (tail.length > 20) tail.shift();
+      if (process.env.MOBIUS_DEBUG) process.stderr.write(`[mobiusagent-driver] ${l}\n`);
+    });
+    const stderr = () => tail.length ? ` (driver stderr: ${tail.slice(-5).join(' | ')})` : '';
+    // Every call in flight when the driver dies (crashed, killed) may or may not have reached the device.
     const failAll = (e: MobiusError) => { for (const w of this.waiting.values()) w.fail(e); this.waiting.clear(); if (this.proc === p) this.proc = null; };
     // A binary that can't start (missing, not executable) must not crash the server.
-    p.on('error', e => failAll(new MobiusError('INTERNAL', `mobiusagent-driver could not run: ${e.message}`)));
+    p.on('error', e => failAll(new MobiusError('INTERNAL', `mobiusagent-driver could not run: ${e.message}${stderr()}`)));
     p.stdin!.on('error', () => { /* EPIPE to a driver that just died: 'exit' fails its calls */ });
     createInterface({ input: p.stdout! }).on('line', line => {
       let r: any; try { r = JSON.parse(line); } catch { return; }
@@ -45,20 +57,21 @@ export class MobiusAgentDriver {
       this.waiting.delete(r.id);
       r.ok ? w.ok(r.data) : w.fail(new MobiusError('INTERNAL', String(r.error)));
     });
-    p.on('exit', () => failAll(new MobiusError('OUTCOME_UNKNOWN', 'mobiusagent-driver exited during the call; it may or may not have happened', { retryable: true, hint: 'Call observe before retrying.' })));
+    p.on('exit', (code, sig) => failAll(new MobiusError('OUTCOME_UNKNOWN', `mobiusagent-driver exited (${sig ?? `code ${code}`}) during the call; it may or may not have happened${stderr()}`, { retryable: true, hint: 'Call observe before retrying.' })));
     this.proc = p;
     return p;
   }
 
-  // 2 minutes: the first iOS read may have to start the runner (seconds directly, up to ~90 s through xcodebuild).
+  // 2 minutes; a cold iOS runner start runs on in the driver, which answers "still starting, retry" after 40 s.
   call<T = any>(op: string, args: Record<string, unknown> = {}, timeoutMs = 120_000): Promise<T> {
     const p = this.proc ?? this.start();
     const id = this.next++;
     return new Promise<T>((ok, fail) => {
+      // Only this call fails: the driver runs each device's ops on its own worker, so a slow op holds up only its device,
+      // and killing the process would fail every in-flight call on every device. A dead driver fails its calls on 'exit'.
       const t = setTimeout(() => {
         this.waiting.delete(id);
-        // ponytail: a wedged adb call blocks the one driver process; restart it rather than queue behind it.
-        this.proc?.kill(); fail(new MobiusError('OUTCOME_UNKNOWN', `mobiusagent-driver ${op} did not answer within ${timeoutMs} ms; it may or may not have happened`, { retryable: true, hint: 'Call observe before retrying.' }));
+        fail(new MobiusError('OUTCOME_UNKNOWN', `mobiusagent-driver ${op} did not answer within ${timeoutMs} ms; it may or may not have happened`, { retryable: true, hint: 'Call observe before retrying.' }));
       }, timeoutMs);
       this.waiting.set(id, { ok: v => { clearTimeout(t); ok(v); }, fail: e => { clearTimeout(t); fail(e); } });
       p.stdin!.write(JSON.stringify({ id, op, ...args }) + '\n');
@@ -73,7 +86,7 @@ const KEYS: Record<Key, string> = { back: 'back', home: 'home', recents: 'recent
 
 /** How long a driver op may take: sessions (`seconds`), routes, installs, waits and the first OCR build get their own budget. */
 export function extraTimeoutMs(op: string, args: Record<string, unknown> = {}) {
-  const secs = Number(args.seconds ?? 0);
+  const secs = Number(args.seconds ?? (op === 'watch_crashes' ? 300 : 30)); // the driver's defaults
   return op === 'gps_route' ? 3_700_000 : op === 'install' ? 300_000
     : ['perf_report', 'watch_crashes'].includes(op) ? (secs + 120) * 1000 : ['ocr', 'bug_report', 'replay'].includes(op) ? 180_000
     : op === 'wait_idle' ? Number(args.timeout_ms ?? 5000) + 30_000 : 60_000;

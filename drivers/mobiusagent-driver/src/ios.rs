@@ -68,7 +68,7 @@ pub(crate) fn tunnel_ip(udid: &str) -> Option<std::net::IpAddr> {
 
 /// `devicectl list devices` as JSON; also refreshes the tunnel cache.
 fn devicectl_list() -> Value {
-    let tmp = std::env::temp_dir().join(format!("mobius-devicectl-{}.json", std::process::id()));
+    let tmp = crate::tmp_path("devicectl", "json");
     let ok = Command::new("xcrun").args(["devicectl", "list", "devices", "--json-output", tmp.to_str().unwrap()])
         .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     let v: Value = if ok { std::fs::read(&tmp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) } else { Value::Null };
@@ -255,6 +255,36 @@ pub fn wda_host(udid: &str) -> i32 {
 /// host (fast), then through xcodebuild (fallback).
 fn ensure_wda(udid: &str) -> R<Value> {
     if let Ok(v) = http(udid, "GET", "/status", None) { return Ok(v); }
+    let started = {
+        let mut g = STARTS.lock().unwrap();
+        let u = udid.to_string();
+        g.get_or_insert_with(HashMap::new).entry(u.clone()).or_insert_with(|| (Instant::now(), std::thread::spawn(move || start_wda(&u)))).0
+    };
+    // Server mode: wait at most 40 s, under the host's 60 s call timeout; a one-shot CLI run waits for the start to end.
+    let wait = if crate::SERVER.load(std::sync::atomic::Ordering::Relaxed) { Duration::from_secs(40) } else { Duration::MAX };
+    let t = Instant::now();
+    loop {
+        let finished = STARTS.lock().unwrap().get_or_insert_with(HashMap::new).get(udid).is_none_or(|(_, h)| h.is_finished());
+        if finished {
+            return match STARTS.lock().unwrap().get_or_insert_with(HashMap::new).remove(udid) {
+                Some((_, h)) => h.join().unwrap_or_else(|_| Err("WebDriverAgent start panicked".into())),
+                None => http(udid, "GET", "/status", None), // another caller collected the result
+            };
+        }
+        if t.elapsed() >= wait {
+            return Err(format!("WebDriverAgent is still starting on this phone ({} s so far; a cold start can take up to ~2 min). Retry in 15 s.", started.elapsed().as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// Runner starts in progress, per device. A start can take ~2 min (45 s direct, then up to 90 s through xcodebuild), longer
+/// than a caller waits, so it runs on its own thread and later calls wait on that same start instead of killing it
+/// (pkill below) and starting over.
+#[allow(clippy::type_complexity)]
+static STARTS: Mutex<Option<HashMap<String, (Instant, std::thread::JoinHandle<R<Value>>)>>> = Mutex::new(None);
+
+fn start_wda(udid: &str) -> R<Value> {
     // iOS allows one test runner per device: stop stale ones (ours, or an xcodebuild left behind) before starting.
     for pat in [format!("__wda-host {udid}"), format!("xcodebuild test-without-building.*{udid}")] {
         let _ = Command::new("pkill").args(["-f", &pat]).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -500,7 +530,7 @@ pub fn handle(op: &str, udid: &str, req: &Value, max_jpeg: impl Fn(&[u8], u32) -
         "launch" => act(udid, "POST", "/wda/apps/launch", json!({ "bundleId": req["app"].as_str().ok_or("missing `app`")? })).map(|_| json!({})),
         "url" => act(udid, "POST", "/url", json!({ "url": req["url"].as_str().ok_or("missing `url`")? })).map(|_| json!({})),
         "apps" => {
-            let tmp = std::env::temp_dir().join(format!("mobius-apps-{}.json", std::process::id()));
+            let tmp = crate::tmp_path("apps", "json");
             let ok = Command::new("xcrun").args(["devicectl", "device", "info", "apps", "--device", udid, "--include-all-apps", "--json-output", tmp.to_str().unwrap()])
                 .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
             let v: Value = if ok { std::fs::read(&tmp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) } else { Value::Null };

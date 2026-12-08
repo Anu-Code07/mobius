@@ -56,7 +56,7 @@ Read these before relying on Mobius for anything important.
 4. **Phone approvals depend on ntfy for delivery**, not for trust. If ntfy.sh is unreachable, approvals time out and the answer is no. The *content* of a request (the action's wording) is visible to anyone who knows the topic; run your own ntfy server (`MOBIUS_NTFY_URL`) if that matters.
 5. **iOS WebView inspection and iPhone-over-Wi-Fi** use Apple developer tooling (the CoreDevice tunnel, WebDriverAgent, Web Inspector). They require Developer Mode and may change with iOS updates.
 6. **The phone app's key** is kept in the iOS Keychain (this device only, never synced) or Android's Keystore-backed storage, and used after Face ID / fingerprint for approvals. It's a software key, not yet bound to the Secure Enclave.
-7. **No independent security audit has been completed yet.** Break Mobius results are Mobius's own benchmark, run in CI; they are evidence, not certification.
+7. **No independent security audit has been completed yet.** Break Mobius results are Mobius's own benchmark, run in CI on every pull request (`npm test`, no device needed); they are evidence, not certification.
 
 ## Verifying for yourself
 

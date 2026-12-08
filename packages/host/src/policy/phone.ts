@@ -135,6 +135,13 @@ export function confirmPairingDialog(name: string, fp: string, timeoutS = 120): 
   return new Promise(res => execFile('osascript', ['-e', script], { timeout: (timeoutS + 5) * 1000 }, (err, out) => res(!err && /button returned:Pair/.test(out) && !/gave up:true/.test(out))));
 }
 
+/** Show the pairing code to the person at the Mac (never to the agent). Fire and forget; closes itself after 5 min. */
+export function showPairingCode(code: string, timeoutS = 300): void {
+  if (process.platform !== 'darwin') return;
+  const script = `display dialog "Enter this code in Mobius Approve on your phone:\\n\\n${code}" with title "Pair a phone with Mobius" buttons {"OK"} default button "OK" giving up after ${timeoutS}`;
+  execFile('osascript', ['-e', script], { timeout: (timeoutS + 5) * 1000 }, () => {});
+}
+
 /** One pairing at a time, for the MCP tool: started, then completed in the background with the Mac dialog + Touch ID. */
 export interface PairingState { code: string; status: 'waiting_for_phone' | 'confirm_on_mac' | 'paired' | 'failed'; phone?: string; fingerprint?: string; detail?: string; started: string }
 let current: PairingState | null = null;

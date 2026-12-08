@@ -23,9 +23,9 @@ inputs:
   model:
     description: Claude model for the test agent (optional)
     required: false
-  mobius-ref:
-    description: Mobius git ref to build the device driver from
-    default: main
+  mobius-version:
+    description: 'npm version of @anuraghq/mobius to run (e.g. 0.8.2). Default: the version at the ref you use this action from'
+    required: false
 outputs:
   results:
     description: Folder with reports and junit.xml
@@ -35,15 +35,15 @@ runs:
   steps:
     - uses: actions/setup-node@v4
       with: { node-version: '22' }
-    - name: Build the Mobius device driver (Linux)
-      shell: bash
-      run: |
-        git clone --depth 1 --branch "${{ inputs.mobius-ref }}" https://github.com/Anu-Code07/mobius "$RUNNER_TEMP/mobius"
-        cargo build --release --manifest-path "$RUNNER_TEMP/mobius/drivers/mobiusagent-driver/Cargo.toml"
-        echo "MOBIUS_DRIVER_BIN=$RUNNER_TEMP/mobius/drivers/mobiusagent-driver/target/release/mobiusagent-driver" >> "$GITHUB_ENV"
     - name: Install Mobius and Claude Code
       shell: bash
-      run: npm i -g @anuraghq/mobius@latest @anthropic-ai/claude-code
+      env:
+        MOBIUS_VERSION: ${{ inputs.mobius-version }}
+      run: |
+        # The npm package brings the prebuilt Linux driver (@anuraghq/mobius-driver-linux-x64); nothing to build.
+        v="${MOBIUS_VERSION:-$(node -p 'require(process.argv[1]).version' "${{ github.action_path }}/packages/host/package.json")}"
+        npm i -g "@anuraghq/mobius@$v" @anthropic-ai/claude-code
+        mobius --version
     - name: Enable KVM
       shell: bash
       run: |
@@ -64,6 +64,16 @@ runs:
         target: google_apis
         disable-animations: true
         script: bash "${{ github.action_path }}/scripts/ci-test.sh"
+    - name: Summary
+      if: always()
+      shell: bash
+      run: |
+        f=mobius-results/junit.xml
+        if [ ! -f "$f" ]; then echo "### Mobius: no results (the run failed before any test finished)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+        { echo "### Mobius: $(grep -o 'tests="[0-9]*"' "$f" | head -1 | tr -dc 0-9) tests, $(grep -o 'failures="[0-9]*"' "$f" | head -1 | tr -dc 0-9) not passed"
+          echo; echo "| Test | Result |"; echo "|---|---|"
+          grep -o '<testcase [^>]*name="[^"]*">\(<failure message="[^"]*"\)\?' "$f" | sed -E 's/.*name="([^"]*)">(<failure message="([^"]*)")?/| \1 | \3 |/; s/\|  \|$/| PASS |/'
+        } >> "$GITHUB_STEP_SUMMARY"
     - name: Upload reports
       if: always()
       uses: actions/upload-artifact@v4

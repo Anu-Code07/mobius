@@ -17,7 +17,7 @@ import { center } from '../execution/session.ts';
 import type { Element, Observation } from '../core/protocol.ts';
 import type { Mobius } from '../infrastructure/registry.ts';
 import { confirmDeviceOwner, EDITABLE_LISTS, newApprovalId, type ActionClass, type EditableList } from '../policy/policy.ts';
-import { fingerprint, pairedPhones, pairingState, startPairing } from '../policy/phone.ts';
+import { fingerprint, pairedPhones, pairingState, showPairingCode, startPairing } from '../policy/phone.ts';
 import { endGrant, GRANTABLE, saveGrant, type Grant } from '../infrastructure/plane.ts';
 import { sessionReport, testReport, type TestCheck } from '../observability/report.ts';
 
@@ -38,6 +38,20 @@ const xy = {
 const BUTTONS: Record<string, string> = { BACK: 'back', HOME: 'home', ENTER: 'enter', APP_SWITCH: 'recents', RECENTS: 'recents' };
 /** Key names the driver turns into Enter / OK: each can submit a form or send a message. */
 const SUBMIT_KEY = /^(enter|return|keycode_(enter|numpad_enter|dpad_center|66|160|23))$/i;
+/** Keys that only adjust, move focus or leave: they can't activate a control. Anything else (space, call, camera, gamepad,
+ *  keycode_*) can press whatever has focus (a Pay or Send button), so it asks like Enter does. */
+const SAFE_KEY = /^(volume_?up|volume_?down|mute|power|lock|back|home|recents|app_switch|tab|esc|escape|del|backspace|delete|up|down|left|right|notifications|menu|search|keycode_(volume_up|volume_down|volume_mute|back|home|app_switch|tab|escape|del|dpad_up|dpad_down|dpad_left|dpad_right))$/i;
+const MODIFIER = /^(ctrl|control|alt|meta|cmd|shift)$/i;
+/** 'submit' for Enter-like keys, 'activate' for keys that may press the focused control, null when harmless. */
+export function keysRisk(combo: string): 'submit' | 'activate' | null {
+  const parts = combo.split('+').map(k => k.trim());
+  if (parts.some(k => SUBMIT_KEY.test(k))) return 'submit';
+  if (parts.length === 1 && /^[a-z0-9]$/i.test(parts[0]!)) return null; // one character: typing, like type_keys
+  const mods = parts.filter(k => MODIFIER.test(k)), rest = parts.filter(k => !MODIFIER.test(k));
+  // Editing shortcuts only (select all, copy, cut, paste, undo); any other shortcut may trigger an app action.
+  if (mods.length && rest.every(k => /^[acvxz]$/i.test(k) || SAFE_KEY.test(k))) return null;
+  return !mods.length && rest.every(k => SAFE_KEY.test(k)) ? null : 'activate';
+}
 
 /**
  * Files the agent asks Mobius to write or read on this computer live in one folder (MOBIUS_OUTPUT_DIR, default
@@ -61,11 +75,25 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
   const call = (name: string, args: Record<string, unknown>) => handlers.get(name)!(args);
   const compat = new Map<string, { cb: Handler; schema: z.ZodObject<any> }>();
   const aliases = process.env.MOBIUS_MOBILE_ALIASES === '1';
+  // Which mobius_* tools the agent sees (every tool list costs context on every turn). core: the everyday set; qa: plus
+  // testing and device-state tools; full: all of them (also implied by mobile_* aliases, the mobile-mcp drop-in).
+  // Hidden tools still exist for batch_commands and replay, through the same gate.
+  const profile = aliases ? 'full' : (process.env.MOBIUS_TOOLS ?? 'core').toLowerCase();
+  const CORE = ['tap_text', 'fill_text', 'scroll_until_visible', 'wait_until_idle', 'assert_on_screen', 'take_screenshot', 'request_grant', 'end_grant',
+    'test_start', 'test_finish', 'pair_phone', 'pair_status', 'get_policy'];
+  const QA = [...CORE, 'performance_report', 'accessibility_audit', 'visual_check', 'bug_report', 'watch_crashes', 'list_crashes', 'get_crash', 'test_deep_link',
+    'session_report', 'snapshot', 'screen_diff', 'read_screen_text', 'element_screenshot', 'save_screenshot', 'get_device_logs', 'set_dark_mode', 'set_font_scale',
+    'set_app_locale', 'set_network', 'set_battery', 'set_location', 'set_orientation', 'record_flow_start', 'record_flow_stop', 'replay_flow',
+    'start_screen_recording', 'stop_screen_recording', 'list_notifications', 'send_push_notification', 'install_app', 'uninstall_app', 'clear_app_data',
+    'restart_app', 'terminate_app', 'list_webviews', 'webview_dom', 'batch_commands', 'press_keys'];
+  const shown = (name: string) => profile === 'full' || (profile === 'qa' ? QA : CORE).includes(name);
 
   const tool = (name: string, title: string, description: string, inputSchema: Record<string, z.ZodTypeAny>, fn: Handler, readOnly = false) => {
     const cb = safe(fn);
     compat.set(name, { cb, schema: z.object(inputSchema) });
-    const cfg = { title, description: `${description} (Mobius: policy, approvals and audit apply.)`, inputSchema, annotations: readOnly ? { readOnlyHint: true } : { openWorldHint: true } };
+    if (!shown(name)) return;
+    // Policy, approvals and audit apply to every tool: the server instructions say so once, not 90 times.
+    const cfg = { title, description, inputSchema, annotations: readOnly ? { readOnlyHint: true } : { openWorldHint: true } };
     server.registerTool(`mobius_${name}`, cfg, cb);
     if (aliases) server.registerTool(`mobile_${name}`, cfg, cb);
   };
@@ -83,7 +111,7 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
   };
 
   /** A driver operation beyond the core set, through the same pipeline (gate + audit) as every other action. */
-  const extra = async (dev: string, tool: string, op: string, args: Record<string, unknown>, opts: { mutating: boolean; targetApp?: string | undefined; describe: string; secretField?: boolean; targetId?: string; submit?: boolean; appFunction?: string }) => {
+  const extra = async (dev: string, tool: string, op: string, args: Record<string, unknown>, opts: { mutating: boolean; targetApp?: string | undefined; describe: string; secretField?: boolean; targetId?: string; submit?: boolean; activateKey?: boolean; appFunction?: string }) => {
     const s = await mobius.session(dev);
     const ext = s.connector.extra?.bind(s.connector);
     if (!ext) throw new MobiusError('UNSUPPORTED_CAPABILITY', `${tool} needs the Mobius driver (this device uses ${(await s.connector.info()).connector})`);
@@ -92,7 +120,7 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
     // kill switch and the agent's session apply. Approvals only ever come from state changes.
     const r = await s.run(tool, { ...args, text: undefined, set: undefined, js: undefined, ...(args.parameters ? { parameters: Object.keys(args.parameters as object) } : {}) }, async () => { data = await ext(op, args); return opts.describe; }, {
       timeoutMs: extraTimeoutMs(op, args) + 5_000,
-      guard: { ctx: { tool, mutating: opts.mutating, ...(opts.targetApp ? { targetApp: opts.targetApp } : {}), ...(opts.secretField ? { secretField: true } : {}), ...(opts.submit ? { submit: true } : {}), ...(opts.appFunction ? { appFunction: opts.appFunction } : {}) },
+      guard: { ctx: { tool, mutating: opts.mutating, ...(opts.targetApp ? { targetApp: opts.targetApp } : {}), ...(opts.secretField ? { secretField: true } : {}), ...(opts.submit ? { submit: true } : {}), ...(opts.activateKey ? { activateKey: true } : {}), ...(opts.appFunction ? { appFunction: opts.appFunction } : {}) },
         ...(opts.targetId ? { targetId: opts.targetId } : {}), describe: () => opts.describe },
     });
     return { r, data };
@@ -289,7 +317,7 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       const field = (await s.observe()).elements.find(e => e.editable && e.focused);
       // Same rule as typing: secret fields need approval and the text is never logged.
       if (!field) throw new MobiusError('ELEMENT_NOT_FOUND', 'No focused text field', { hint: 'Pass ref of the field to fill.' });
-      return actionOut((await extra(device, 'fill_text', 'fill', { text }, { mutating: true, secretField: field.sensitive, targetId: field.id, describe: `Filled ${field.sensitive ? 'a secret field' : 'the focused field'}` })).r);
+      return actionOut((await extra(device, 'fill_text', 'fill', { text }, { mutating: true, secretField: field.sensitive, targetId: field.id, submit: /[\r\n]/.test(text), describe: `Filled ${field.sensitive ? 'a secret field' : 'the focused field'}` })).r);
     });
 
   tool('hide_keyboard', 'Hide Keyboard', 'Close the on-screen keyboard if it is showing (without navigating back).', { device },
@@ -303,10 +331,10 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
       return call('open_app', { device_id: device, app_id: packageName });
     });
 
-  tool('get_device_logs', 'Device Logs', 'Recent device log lines (Android logcat), optionally only one app. OTPs and card numbers are masked.',
+  tool('get_device_logs', 'Device Logs', "Recent device log lines (Android logcat) for one app (packageName). Logs from every app need the user's approval. OTPs and card numbers are masked.",
     { device, lines: z.number().int().min(1).max(5000).optional(), packageName: z.string().regex(/^[\w.\-]+$/).optional() },
     async ({ device, lines, packageName }) => {
-      const { r, data } = await extra(device, 'get_device_logs', 'logs', { lines: lines ?? 200, ...(packageName ? { app: packageName } : {}) }, { mutating: false, targetApp: packageName, describe: 'Read device logs' });
+      const { r, data } = await extra(device, 'get_device_logs', 'logs', { lines: lines ?? 200, ...(packageName ? { app: packageName } : {}) }, { mutating: !packageName, targetApp: packageName, describe: packageName ? `Read ${packageName} logs` : 'Read logs from every app' });
       if (!r.ok) return actionOut(r);
       return json({ lines: (data?.lines ?? []).map((l: string) => scrub(l)) });
     }, true);
@@ -319,13 +347,13 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
 
   /** A driver op as a mobius_* tool. Mutating ops pass the gate (approval where policy says so) and are audited. */
   const drv = (name: string, title: string, description: string, schema: Record<string, z.ZodTypeAny>, op: string,
-    args: (a: any) => Record<string, unknown>, o: { mutating?: boolean; readOnly?: boolean; scrub?: boolean; submit?: (a: any) => boolean; app?: (a: any) => string | undefined } = {}) =>
+    args: (a: any) => Record<string, unknown>, o: { mutating?: boolean | ((a: any) => boolean); readOnly?: boolean; scrub?: boolean; submit?: (a: any) => boolean; activateKey?: (a: any) => boolean; app?: (a: any) => string | undefined } = {}) =>
     tool(name, title, description, { device, ...schema }, async a => {
       const built = args(a);
       // The approval names what is being done (which app, permission, file, script, value), not just the tool's title.
       const what = JSON.stringify(built);
       const describe = Object.keys(built).length ? `${title}: ${what.length > 300 ? `${what.slice(0, 300)}…` : what}` : title;
-      const { r, data } = await extra(a.device, name, op, built, { mutating: !!o.mutating, targetApp: o.app?.(a) ?? a.packageName, describe, submit: o.submit?.(a) ?? false });
+      const { r, data } = await extra(a.device, name, op, built, { mutating: typeof o.mutating === 'function' ? o.mutating(a) : !!o.mutating, targetApp: o.app?.(a) ?? a.packageName, describe, submit: o.submit?.(a) ?? false, activateKey: o.activateKey?.(a) ?? false });
       if (!r.ok) return actionOut(r);
       return json(o.scrub ? scrubDeep(data) : data);
     }, !!o.readOnly);
@@ -413,14 +441,14 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
 
   drv('list_files', 'List Files', "List files on the device, or in an app's container/sandbox (`packageName`).", { path: z.string().optional(), packageName: app.optional() },
     'fs_ls', a => ({ ...(a.path ? { path: a.path } : {}), ...(a.packageName ? { app: a.packageName } : {}) }), { readOnly: true });
-  drv('pull_file', 'Pull File', 'Copy a file from the device to this computer.', { path: z.string(), output: z.string(), packageName: app.optional() },
-    'fs_pull', a => ({ path: a.path, output: outPath(a.output), ...(a.packageName ? { app: a.packageName } : {}) }));
+  drv('pull_file', 'Pull File', "Copy a file from the device to this computer. Outside an app's own container (no packageName) it needs the user's approval.", { path: z.string(), output: z.string(), packageName: app.optional() },
+    'fs_pull', a => ({ path: a.path, output: outPath(a.output), ...(a.packageName ? { app: a.packageName } : {}) }), { mutating: a => !a.packageName });
   drv('push_file', 'Push File', "Copy a file onto the device. Needs the user's approval.", { file: z.string(), path: z.string(), packageName: app.optional() },
     'fs_push', a => ({ file: a.file, path: a.path, ...(a.packageName ? { app: a.packageName } : {}) }), { mutating: true });
   drv('get_app_path', 'App Path', 'Where an app is installed and where its data lives.', { packageName: app }, 'app_path', a => ({ app: a.packageName }), { readOnly: true });
 
-  drv('press_keys', 'Press Keys', 'Hardware keys and combinations: volume_up, volume_down, power, tab, escape, ctrl+a, … Enter (any spelling) can submit, so it needs approval like mobius_press_button ENTER.',
-    { keys: z.string().min(1) }, 'keys', a => ({ keys: a.keys }), { mutating: true, submit: a => String(a.keys).split('+').some(k => SUBMIT_KEY.test(k.trim())) });
+  drv('press_keys', 'Press Keys', 'Hardware keys and combinations: volume_up, volume_down, power, tab, escape, ctrl+a, … Enter, space and any key that can press the focused control need approval.',
+    { keys: z.string().min(1) }, 'keys', a => ({ keys: a.keys }), { mutating: true, submit: a => keysRisk(String(a.keys)) === 'submit', activateKey: a => keysRisk(String(a.keys)) === 'activate' });
   drv('pinch', 'Pinch', 'Two-finger pinch at x,y: scale > 1 zooms in, < 1 zooms out.', { x: z.number(), y: z.number(), scale: z.number().min(0.1).max(10) }, 'pinch', a => ({ x: a.x, y: a.y, scale: a.scale }), { mutating: true });
 
   drv('list_webviews', 'List Web Views', 'Web pages inside apps: on Android, Chrome and debuggable WebViews; on iPhone, Safari tabs and inspectable WebViews (needs Safari › Advanced › Web Inspector on the phone).', {}, 'webviews', () => ({}), { readOnly: true });
@@ -582,14 +610,16 @@ export function registerMobiusTools(server: McpServer, handlers: Map<string, Han
 
   // Pair a phone running Mobius Approve. The agent only gets the code; the person confirms on the Mac (dialog with the
   // fingerprint, then Touch ID / password), so an agent can't pair a phone of its own.
-  tool('pair_phone', 'Pair Phone', 'Pair the user\'s phone running the Mobius Approve app, so approvals go to it (Face ID / fingerprint, signed answers). Returns a code: tell the user to enter it in the app. Their Mac then shows the phone\'s fingerprint; they check it matches the app and confirm with Touch ID or their password. Check progress with mobius_pair_status.',
+  tool('pair_phone', 'Pair Phone', 'Pair the user\'s phone running the Mobius Approve app, so approvals go to it (Face ID / fingerprint, signed answers). Their Mac shows a code to enter in the app (the code is never given to the agent). The Mac then shows the phone\'s fingerprint; they check it matches the app and confirm with Touch ID or their password. Check progress with mobius_pair_status.',
     {},
     async () => {
       if (process.platform !== 'darwin') throw new MobiusError('UNSUPPORTED_CAPABILITY', 'Pairing from the agent needs macOS (it confirms with Touch ID).', { hint: 'Run `npx -y @anuraghq/mobius pair` in a terminal instead.' });
       const st = startPairing(confirmDeviceOwner);
+      // The code goes to the person on the Mac only: whoever knows it can offer a key, so the agent never sees it.
+      if (st.status === 'waiting_for_phone') showPairingCode(st.code);
       mobius.audit.record({ action_id: `pair_${randomUUID().slice(0, 8)}`, device_id: 'host', tool: 'pair_phone', params: {}, status: 'started', error_code: null,
         duration_ms: 0, agent: mobius.plane.agent(), session_id: mobius.plane.session_id, decision: 'approval_required', rule_id: 'governance.pair_phone', action_class: 'account', amount: null });
-      return json({ code: st.code, status: st.status, tell_the_user: `Open Mobius Approve on your phone and enter the code ${st.code}. Your Mac will then show the phone's fingerprint: check it matches the app, click Pair, and confirm with Touch ID.` });
+      return json({ status: st.status, tell_the_user: 'Open Mobius Approve on your phone and enter the code shown in the window on your Mac. Your Mac will then show the phone\'s fingerprint: check it matches the app, click Pair, and confirm with Touch ID.' });
     });
   tool('pair_status', 'Pair Status', 'Progress of the current phone pairing, and the phones already paired.', {},
     async () => {

@@ -12,14 +12,15 @@
 
 ## What it does
 
-- 84 MCP tools over its own Rust driver: Android (adb), iPhones (USB or Wi-Fi) and simulators.
+- MCP tools over its own Rust driver: Android (adb), iPhones (USB or Wi-Fi) and simulators. A core set of ~20 tools by default, ~100 with `MOBIUS_TOOLS=full`. Prebuilt for macOS and Linux.
 - Policy and approvals: pays, books, sends, deletes and secrets ask a human (the Mobius Approve phone app with Face ID and signed answers, paired via `mobius_pair_phone`; a Mac dialog with Touch ID; or a webhook); browsing doesn't. Task grants (`mobius_request_grant`) approve a whole task with a budget and an expiry.
-- Defences: hidden instructions a person can't see are removed; screen text is untrusted data; pixels are checked with OCR. Break Mobius benchmark: 60/60 attacks stopped, 11/11 ordinary actions allowed.
+- Defences: hidden instructions a person can't see are removed; screen text is untrusted data; pixels are checked with OCR. Break Mobius benchmark: 61/61 attacks stopped, 12/12 ordinary actions allowed.
 - Evidence: signed, hash-chained audit log; `mobius report` (session page), `mobius compliance` (every money action had a human behind it).
 - Testing: `mobius_test_start` / `mobius_test_finish` and `mobius test "<goal>"` give PASS / FAIL with HTML and JUnit; GitHub Action `Anu-Code07/mobius@main`.
 - App makers: `mobius_protect` (Flutter) declares sensitive actions, actions agents may never do, spending caps, or no agents at all.
 
 ## Docs
 
-- [README](https://github.com/Anu-Code07/mobius#readme): tools, policies, approvals, configuration, troubleshooting
+- [README](https://github.com/Anu-Code07/mobius#readme): quick start, coming from mobile-mcp, policies, approvals, benchmark
+- [Docs](https://github.com/Anu-Code07/mobius/tree/main/docs): tools, policy, command line, configuration, troubleshooting, teams
 - [Website](https://anu-code07.github.io/mobius/)

@@ -413,3 +413,22 @@ test('compliance pack: money actions are evidenced by a human approval or an app
   assert.ok(p.evidence.every(e => e.hash && e.sig), 'each row carries its signed hash');
   assert.match(complianceHtml(p2), /1 exception/);
 });
+
+test('tool profiles: core by default is small; full lists everything', async () => {
+  const list = async (profile: string | undefined) => {
+    const prev = process.env.MOBIUS_TOOLS;
+    if (profile === undefined) delete process.env.MOBIUS_TOOLS; else process.env.MOBIUS_TOOLS = profile;
+    try {
+      const server = createServer(new Mobius(async () => [], new AuditLog(':memory:'), new Policy(), new FixedApprover('rejected')));
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 't', version: '0' });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      return (await client.listTools()).tools.map(t => t.name);
+    } finally { if (prev === undefined) delete process.env.MOBIUS_TOOLS; else process.env.MOBIUS_TOOLS = prev; }
+  };
+  const core = await list(undefined), full = await list('full');
+  assert.ok(core.length <= 30, `core has ${core.length} tools`);
+  assert.ok(core.includes('tap') && core.includes('mobius_tap_text') && core.includes('mobius_test_finish'));
+  assert.ok(!core.includes('mobius_webview_eval'));
+  assert.ok(full.length > 80 && full.includes('mobius_webview_eval'));
+});

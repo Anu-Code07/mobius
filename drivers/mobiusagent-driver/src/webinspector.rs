@@ -49,24 +49,29 @@ fn rsd_lookup(ip: IpAddr, rsd: u16) -> R<u16> {
     })
 }
 
+/// (app id, page id, title, url, type)
+type Listing = (String, u64, String, String, String);
+
 /// One Web Inspector connection to a phone. Kept open and reused (like Safari's inspector): opening a fresh one per call
 /// makes the phone's webinspectord stop answering after a few quick reconnects.
 struct Wir { s: TcpStream, conn: String, partial: Vec<u8>, apps: Option<std::collections::BTreeMap<String, plist::Dictionary>> }
 
-static CONNS: std::sync::Mutex<Option<std::collections::HashMap<IpAddr, Wir>>> = std::sync::Mutex::new(None);
+/// One slot per phone, each behind its own lock: a slow inspector on one phone never blocks another.
+type Slot = std::sync::Arc<std::sync::Mutex<Option<Wir>>>;
+static CONNS: std::sync::Mutex<Option<std::collections::HashMap<IpAddr, Slot>>> = std::sync::Mutex::new(None);
 
 /// Run `f` on this phone's shared connection, opening it if needed; on a broken connection, reopen once and retry.
 fn with_conn<T>(ip: IpAddr, f: impl Fn(&mut Wir) -> R<T>) -> R<T> {
-    let mut g = CONNS.lock().unwrap();
-    let map = g.get_or_insert_with(Default::default);
+    let slot = CONNS.lock().unwrap().get_or_insert_with(Default::default).entry(ip).or_default().clone();
+    let mut slot = slot.lock().unwrap();
     // Right after another process's connection closes, the phone ignores a new one for ~10-20 s: back off and retry.
     for attempt in 0..4u64 {
-        if !map.contains_key(&ip) { map.insert(ip, Wir::open(ip)?); }
-        let w = map.get_mut(&ip).unwrap();
+        if slot.is_none() { *slot = Some(Wir::open(ip)?); }
+        let w = slot.as_mut().unwrap();
         match f(w) {
             Ok(v) => return Ok(v),
             Err(e) if attempt < 3 && (e.contains("reset") || e.contains("Broken pipe") || e.contains("no _rpc_reportConnectedApplicationList") || e.contains("UnexpectedEof") || e.contains("failed to fill")) => {
-                map.remove(&ip);
+                *slot = None;
                 std::thread::sleep(Duration::from_secs(2 + 3 * attempt));
             }
             Err(e) => return Err(e),
@@ -176,7 +181,7 @@ impl Wir {
     /// Apps with inspectable content: (app id, bundle id, name).
     fn apps(&mut self, secs: f64) -> R<Vec<(String, String, String)>> {
         // Drain anything queued (app changes), then use the tracked list; on a fresh connection wait for the first one.
-        while let Ok(_) = self.recv_now() {}
+        while self.recv_now().is_ok() {}
         if self.apps.is_none() { self.wait("_rpc_reportConnectedApplicationList:", secs)?; }
         let mut out = vec![];
         for (k, d) in self.apps.clone().unwrap_or_default() {
@@ -188,7 +193,7 @@ impl Wir {
     }
     /// Pages of every app at once: ask them all, then collect answers until each replied or the shared deadline (system
     /// daemons in the list, like lockdownd, never answer). Returns (app id, page id, title, url, type).
-    fn listings(&mut self, apps: &[String], secs: f64) -> R<Vec<(String, u64, String, String, String)>> {
+    fn listings(&mut self, apps: &[String], secs: f64) -> R<Vec<Listing>> {
         let conn = self.conn.clone();
         for app in apps { self.send("_rpc_forwardGetListing:", dict(&[("WIRConnectionIdentifierKey", conn.clone().into()), ("WIRApplicationIdentifierKey", app.as_str().into())]))?; }
         let mut waiting: std::collections::HashSet<&str> = apps.iter().map(|a| a.as_str()).collect();

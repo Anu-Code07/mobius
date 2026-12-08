@@ -1,0 +1,63 @@
+# Publishes a release: the device driver for each platform as @anuraghq/mobius-driver-<os>-<cpu>, then @anuraghq/mobius
+# with those as optionalDependencies (npm installs only the one matching the user's machine).
+# Run it from a tag (v0.9.0) or by hand. Needs the NPM_TOKEN secret. The Windows driver is Android-only (iOS needs a Mac).
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and pack everything, publish nothing
+        type: boolean
+        default: true
+permissions: { contents: read }
+jobs:
+  driver:
+    strategy:
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-14, rust: aarch64-apple-darwin }
+          - { target: darwin-x64, runner: macos-14, rust: x86_64-apple-darwin }
+          - { target: linux-x64, runner: ubuntu-latest, rust: x86_64-unknown-linux-gnu }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, rust: aarch64-unknown-linux-gnu }
+          - { target: win32-x64, runner: windows-latest, rust: x86_64-pc-windows-msvc, exe: .exe }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.rust }}
+      - run: cargo build --release --locked --target ${{ matrix.rust }} --manifest-path drivers/mobiusagent-driver/Cargo.toml
+      - run: node packages/host/scripts/driver-package.mjs ${{ matrix.target }} drivers/mobiusagent-driver/target/${{ matrix.rust }}/release/mobiusagent-driver${{ matrix.exe }} out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-${{ matrix.target }}
+          path: out
+
+  publish:
+    needs: driver
+    runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      DRY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run && '--dry-run' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22.18', registry-url: 'https://registry.npmjs.org' }
+      - run: npm ci && npm run typecheck && npm test
+      - name: Tag matches the package version
+        if: github.ref_type == 'tag'
+        run: test "${GITHUB_REF_NAME#v}" = "$(node -p 'require("./packages/host/package.json").version')"
+      - uses: actions/download-artifact@v4
+        with: { pattern: driver-*, path: drivers-out }
+      - name: Publish the driver packages
+        run: |
+          for d in drivers-out/driver-*; do
+            chmod +x "$d"/bin/*
+            (cd "$d" && npm publish $DRY)
+          done
+      - name: Publish @anuraghq/mobius
+        working-directory: packages/host
+        run: |
+          v=$(node -p 'require("./package.json").version')
+          for d in ../../drivers-out/driver-*; do npm pkg set "optionalDependencies.@anuraghq/mobius-driver-${d##*/driver-}=$v"; done
+          npm publish $DRY

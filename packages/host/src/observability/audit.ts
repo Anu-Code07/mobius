@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+// Loaded when first used, not at import: on a Node without node:sqlite a static import fails before `mobius doctor`
+// can say which Node to install.
+const sqlite = () => createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 import { ephemeralSigner, installKeyring, installSigner, verifySignature, type Signer } from './signing.ts';
 
 export interface AuditEntry {
@@ -65,7 +69,7 @@ export class AuditLog {
   readonly keyring: () => string[];
   constructor(path = process.env.MOBIUS_DB ?? defaultPath(), signer?: Signer) {
     // Two Mobius processes (two agent sessions, or mcp + serve) share this file: wait for the other writer, don't fail.
-    this.db = new DatabaseSync(path, { timeout: 5_000 });
+    this.db = new (sqlite().DatabaseSync)(path, { timeout: 5_000 });
     const install = !signer && path !== ':memory:';
     this.signer = signer ?? (install ? installSigner(mobiusHome()) : ephemeralSigner());
     this.keyring = install ? () => installKeyring(mobiusHome()) : () => [this.signer.publicKeyPem];

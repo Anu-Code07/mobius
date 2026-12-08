@@ -36,6 +36,8 @@ const drawnText = (text: string, bounds: Element['bounds']): Element => ({ id: '
  *  bounds; its raw center can be off-screen). Given the screen, a point not covered by a smaller clickable element inside
  *  it: tapping a big card's center must not hit the item drawn there (live run: Swiggy's restaurant card opened a burger). */
 type Box = Element['bounds'];
+/** The field with keyboard focus, if the platform reports one. */
+const focusedOf = (els: Element[] | undefined): Element | null => els?.find(e => e.focused && e.editable) ?? els?.find(e => e.focused) ?? null;
 const has = (b: Box, p: { x: number; y: number }) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
 const holds = (o: Box, i: Box) => o.x <= i.x && o.y <= i.y && o.x + o.width >= i.x + i.width && o.y + o.height >= i.y + i.height;
 
@@ -164,7 +166,8 @@ export class DeviceSession {
     // "Pay ₹999"). Re-read now and decide on what the finger will actually hit. A changed target is refused as stale.
     // Reads re-read too: a read is judged on the app in front now (a banking app may have opened since the last look).
     this.checkPlane(guard.ctx.mutating);
-    if (!guard.ctx.mutating || guard.targetId || guard.point) await this.observe();
+    // Every action is judged on a fresh read, not only taps: Enter, keys and driver tools act on whatever is in front now.
+    if (!guard.ctx.nav) await this.observe();
     const latest = this.store.latest();
     let target = guard.targetId ? this.store.resolve(guard.targetId) : guard.point ? this.elementAt(guard.point.x, guard.point.y) : null;
     const p = guard.point ?? (target ? this.pointOf(target) : null);
@@ -193,7 +196,10 @@ export class DeviceSession {
     const { decision, reason, action_class } = v;
     if (decision === 'blocked') throw new MobiusError('POLICY_BLOCKED', `Blocked by policy: ${reason}`, { hint: 'Ask the user to do this step themselves.' });
     if (decision === 'allow') return target;
-    const req = { id: newApprovalId(), device_id: this.connector.deviceId, app: latest?.foreground_app ?? null, tool, summary: guard.describe(target), reason, action_class, virtual_device: this.connector.virtual };
+    // Enter / a key acts on the focused field: show the human which one (and its draft, unless it's a secret field).
+    const focus = guard.ctx.submit || guard.ctx.activateKey ? focusedOf(latest?.elements) : null;
+    const into = focus ? ` (focused: ${focus.sensitive ? 'a secret field' : JSON.stringify(String(focus.text || focus.label || focus.resource_id || 'a field').slice(0, 120))})` : '';
+    const req = { id: newApprovalId(), device_id: this.connector.deviceId, app: latest?.foreground_app ?? null, tool, summary: guard.describe(target) + into, reason, action_class, virtual_device: this.connector.virtual };
     // The human already said yes to this exact unidentified target in this app: don't ask again for 10 minutes.
     // ponytail: only class 'unknown' (a fail-safe ask). Pay/send/delete/secret ask every time.
     const memo = action_class === 'unknown' ? `${req.app}|${tool}|${req.summary}` : null;
@@ -216,8 +222,16 @@ export class DeviceSession {
     if (guard.targetId || guard.point) {
       await this.observe();
       target = guard.targetId ? this.store.resolve(guard.targetId) : this.elementAt(guard.point!.x, guard.point!.y);
-      if (guard.describe(target) !== req.summary) {
+      if (guard.describe(target) + into !== req.summary) {
         throw new MobiusError('STALE_ELEMENT', 'Screen changed after approval; the approved target is no longer the same', { retryable: true, hint: 'Observe again; a new approval will be requested.' });
+      }
+    } else if (!guard.ctx.nav) {
+      // No target (Enter, keys, driver tools): the app in front and the focused field must still be the approved ones.
+      await this.observe();
+      const now = this.store.latest();
+      const key = (e: Element | null) => e ? `${e.resource_id ?? ''}|${e.label ?? ''}` : '';
+      if ((now?.foreground_app ?? null) !== req.app || key(focusedOf(now?.elements)) !== key(focus ?? focusedOf(latest?.elements))) {
+        throw new MobiusError('STALE_ELEMENT', 'Screen changed after approval (another app or field is in front now)', { retryable: true, hint: 'Observe again; a new approval will be requested.' });
       }
     }
     return target;

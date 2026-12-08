@@ -63,7 +63,10 @@ import { Mobius } from './infrastructure/registry.ts';
 const log = (level: string, msg: string, extra: Record<string, unknown> = {}) =>
   process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), level, msg, ...extra }) + '\n'); // stdout is the MCP channel
 
-const cmd = process.argv[2] ?? 'mcp';
+// No command: an agent starting the server (stdin is a pipe) gets `mcp`; a person in a terminal gets the help.
+const cmd = process.argv[2] ?? (process.stdin.isTTY ? 'help' : 'mcp');
+// `mobius doctor | head` closes the pipe early: that's fine, not a crash.
+process.stdout.on('error', e => { if ((e as NodeJS.ErrnoException).code === 'EPIPE') process.exit(0); throw e; });
 /** The package version, from package.json next to dist/ (npm) or src/ (repo). */
 function version(): string {
   try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version; } catch { return 'unknown'; }
@@ -76,11 +79,12 @@ Usage: npx -y @anuraghq/mobius <command>
                               (Claude Code, Codex, Cursor, VS Code, Claude Desktop, Windsurf, Gemini, Copilot, Kiro, Amp, opencode...)
                               --clients cursor,vscode  only those; --no-agents, --no-ios, --no-install to skip steps
   mcp [--bypass]              Run the MCP server (what your agent starts); --bypass auto-approves, blocks still apply
-  doctor                      Check your setup: Node, driver, Android, iOS
+  doctor [--json]             Check your setup: Node, driver, Android, iOS
+  upgrade                     Point your agents at this version (run: npx -y @anuraghq/mobius@latest upgrade)
   setup-ios                   Build and sign the iOS runner once (finds your Apple team)
   serve [--port 7777]         REST API with the same engine
   pair [list | remove]        Pair a phone running Mobius Approve: signed approvals with Face ID / fingerprint
-  phone [off]                 Approve actions from your phone (ntfy push with Approve / Reject)
+  phone [off]                 Deprecated: use "pair". Approve from your phone through ntfy (not signed)
   stop | resume               Kill switch: refuse, or allow again, every agent action
   audit verify | export       Check or print the signed audit log
   test "<goal>" | tests.json  Plain-English tests run by Claude Code with Mobius attached: PASS / FAIL, reports, JUnit
@@ -95,13 +99,22 @@ Docs: https://github.com/Anu-Code07/mobius#readme
 `;
 
 type CheckOpts = { quietTail?: boolean };
-const say = (m: string) => process.stdout.write(m + '\n');
-const okLine = (m: string) => say(`  ✓ ${m}`);
-const badLine = (m: string, fix: string) => say(`  ✗ ${m}\n      → ${fix}`);
+/** `doctor --json`: checks are collected here instead of printed. */
+const jsonOut: { status: 'ok' | 'problem' | 'info'; message: string; fix?: string }[] | null = process.argv.includes('--json') ? [] : null;
+const say = (m: string) => {
+  if (!jsonOut) return void process.stdout.write(m + '\n');
+  const info = /^\s*· (.*)$/s.exec(m); // headings are dropped; "·" lines are information
+  if (info) jsonOut.push({ status: 'info', message: info[1]! });
+};
+const okLine = (m: string) => jsonOut ? void jsonOut.push({ status: 'ok', message: m }) : say(`  ✓ ${m}`);
+const badLine = (m: string, fix: string) => jsonOut ? void jsonOut.push({ status: 'problem', message: m, fix }) : say(`  ✗ ${m}\n      → ${fix}`);
 
 async function sh(c: string, a: string[], opts: { inherit?: boolean } = {}) {
   const { spawnSync } = await import('node:child_process');
-  const r = spawnSync(c, a, { encoding: 'utf8', timeout: opts.inherit ? 0 : 20_000, stdio: opts.inherit ? 'inherit' : 'pipe' });
+  const o = { encoding: 'utf8' as const, timeout: opts.inherit ? 0 : 20_000, stdio: opts.inherit ? 'inherit' as const : 'pipe' as const };
+  let r = spawnSync(c, a, o);
+  // Windows: npm-installed CLIs (claude, codex, gemini...) are .cmd scripts, which only start through cmd.
+  if (r.error && process.platform === 'win32') r = spawnSync('cmd', ['/c', c, ...a], o);
   return r.error ? null : r;
 }
 function hasXcode(): boolean {
@@ -117,8 +130,13 @@ async function checks(o: CheckOpts = {}): Promise<number> {
   const bad = (m: string, fix: string) => { problems++; badLine(m, fix); };
   say('Basics');
   const [maj = 0, min = 0] = process.versions.node.split('.').map(Number);
-  maj > 22 || (maj === 22 && min >= 5) ? okLine('Node.js') : bad(`Node ${process.versions.node} is too old`, 'Install Node 22.5 or newer (https://nodejs.org)');
-  driverBuilt() ? okLine(`Device driver for ${process.platform}-${process.arch}`) : bad(`No device driver for ${process.platform}-${process.arch}`, 'The npm package ships the Apple Silicon Mac driver. Build it from https://github.com/Anu-Code07/mobius and set MOBIUS_DRIVER_BIN.');
+  maj > 22 || (maj === 22 && min >= 13) ? okLine('Node.js') : bad(`Node ${process.versions.node} is too old`, 'Install Node 22.13 or newer (https://nodejs.org)');
+  driverBuilt() ? okLine(`Device driver for ${process.platform}-${process.arch}`) : bad(`No device driver for ${process.platform}-${process.arch}`, 'Reinstall so npm fetches the driver for this platform (macOS arm64/x64, Linux x64/arm64, Windows x64): npx -y @anuraghq/mobius@latest doctor. From source: cargo build --release in drivers/mobiusagent-driver, or set MOBIUS_DRIVER_BIN.');
+  // Without the Mac dialog, approvals go to a paired phone; with none, anything that needs approval is refused.
+  if (process.platform !== 'darwin') {
+    const { pairedPhones } = await import('./policy/phone.ts');
+    pairedPhones().length ? okLine('Approvals go to your paired phone') : say('  · Approvals: pair your phone (npx -y @anuraghq/mobius pair). Until then, actions that need approval are refused');
+  }
   say('\nAndroid');
   const adb = await sh('adb', ['devices']);
   if (!adb || adb.status !== 0) bad('adb not found', process.platform === 'darwin' ? 'brew install android-platform-tools' : 'Install Android platform-tools and put adb on your PATH');
@@ -145,7 +163,8 @@ async function checks(o: CheckOpts = {}): Promise<number> {
       try {
         const ios = (await driver.devices()).filter(d => d.platform === 'ios');
         if (!ios.length) say('  · No iPhone or simulator yet: boot a simulator (open -a Simulator), or connect an unlocked iPhone with Developer Mode on');
-        for (const d of ios) d.state === 'online' ? okLine(`${d.name} (${d.type}) ready`) : bad(`${d.name} is ${d.state}`, 'Unlock the iPhone and tap Trust when asked');
+        // A paired iPhone that isn't plugged in or on Wi-Fi right now is not a setup problem.
+        for (const d of ios) d.state === 'online' ? okLine(`${d.name} (${d.type}) ready`) : say(`  · ${d.name} is ${d.state}: unlock it and tap Trust when asked, if you want to use it now`);
       } catch (e) { bad('Could not list iOS devices', (e as Error).message); }
       driver.close();
     }
@@ -243,18 +262,22 @@ async function installAdb() {
 
 /** Every MCP client Mobius can add itself to: found by its CLI on PATH or its config folder; never overwrites an entry. */
 type Client = { id: string; name: string } & (
-  | { kind: 'cli'; bin: string; list: string[]; add: string[]; get?: string[] }
+  | { kind: 'cli'; bin: string; list: string[]; add: string[]; get?: string[]; remove: string[] }
   | { kind: 'json'; dir: string; file: string; key: string; entry: unknown }
 );
-const PKG = '@anuraghq/mobius@latest';
+// Agents run the exact version that was set up, not @latest: no npm round trip on every start, works offline, and the
+// policy engine never changes under the user without them asking (`mobius upgrade`).
+const PKG = `@anuraghq/mobius@${version() === 'unknown' ? 'latest' : version()}`;
 function clients(home: string, join: (...p: string[]) => string): Client[] {
-  const std = { command: 'npx', args: ['-y', PKG, 'mcp'] };
+  // Windows MCP clients start commands without a shell, and npx there is a .cmd script: run it through cmd.
+  const NPX = process.platform === 'win32' ? ['cmd', '/c', 'npx'] : ['npx'];
+  const std = { command: NPX[0]!, args: [...NPX.slice(1), '-y', PKG, 'mcp'] };
   const appSupport = process.platform === 'darwin' ? join(home, 'Library', 'Application Support') : process.env.APPDATA ?? join(home, '.config');
   return [
-    { id: 'claude', name: 'Claude Code', kind: 'cli', bin: 'claude', list: ['mcp', 'list'], get: ['mcp', 'get', 'mobius'], add: ['mcp', 'add', 'mobius', '-s', 'user', '--', 'npx', '-y', PKG, 'mcp'] },
-    { id: 'codex', name: 'Codex', kind: 'cli', bin: 'codex', list: ['mcp', 'list'], add: ['mcp', 'add', 'mobius', '--', 'npx', '-y', PKG, 'mcp'] },
-    { id: 'gemini', name: 'Gemini CLI', kind: 'cli', bin: 'gemini', list: ['mcp', 'list'], add: ['mcp', 'add', '-s', 'user', 'mobius', 'npx', '-y', PKG, 'mcp'] },
-    { id: 'amp', name: 'Amp', kind: 'cli', bin: 'amp', list: ['mcp', 'list'], add: ['mcp', 'add', 'mobius', '--', 'npx', '-y', PKG, 'mcp'] },
+    { id: 'claude', name: 'Claude Code', kind: 'cli', bin: 'claude', list: ['mcp', 'list'], get: ['mcp', 'get', 'mobius'], add: ['mcp', 'add', 'mobius', '-s', 'user', '--', ...NPX, '-y', PKG, 'mcp'], remove: ['mcp', 'remove', 'mobius', '-s', 'user'] },
+    { id: 'codex', name: 'Codex', kind: 'cli', bin: 'codex', list: ['mcp', 'list'], add: ['mcp', 'add', 'mobius', '--', ...NPX, '-y', PKG, 'mcp'], remove: ['mcp', 'remove', 'mobius'] },
+    { id: 'gemini', name: 'Gemini CLI', kind: 'cli', bin: 'gemini', list: ['mcp', 'list'], add: ['mcp', 'add', '-s', 'user', 'mobius', ...NPX, '-y', PKG, 'mcp'], remove: ['mcp', 'remove', '-s', 'user', 'mobius'] },
+    { id: 'amp', name: 'Amp', kind: 'cli', bin: 'amp', list: ['mcp', 'list'], add: ['mcp', 'add', 'mobius', '--', ...NPX, '-y', PKG, 'mcp'], remove: ['mcp', 'remove', 'mobius'] },
     { id: 'cursor', name: 'Cursor', kind: 'json', dir: join(home, '.cursor'), file: join(home, '.cursor', 'mcp.json'), key: 'mcpServers', entry: std },
     { id: 'vscode', name: 'VS Code', kind: 'json', dir: join(appSupport, 'Code', 'User'), file: join(appSupport, 'Code', 'User', 'mcp.json'), key: 'servers', entry: { type: 'stdio', ...std } },
     { id: 'claude-desktop', name: 'Claude Desktop', kind: 'json', dir: join(appSupport, 'Claude'), file: join(appSupport, 'Claude', 'claude_desktop_config.json'), key: 'mcpServers', entry: std },
@@ -262,11 +285,12 @@ function clients(home: string, join: (...p: string[]) => string): Client[] {
     { id: 'kiro', name: 'Kiro', kind: 'json', dir: join(home, '.kiro'), file: join(home, '.kiro', 'settings', 'mcp.json'), key: 'mcpServers', entry: std },
     { id: 'copilot', name: 'Copilot CLI', kind: 'json', dir: join(home, '.copilot'), file: join(home, '.copilot', 'mcp-config.json'), key: 'mcpServers', entry: { type: 'local', ...std, tools: ['*'] } },
     { id: 'antigravity', name: 'Antigravity', kind: 'json', dir: join(home, '.gemini', 'antigravity'), file: join(home, '.gemini', 'config', 'mcp_config.json'), key: 'mcpServers', entry: std },
-    { id: 'opencode', name: 'opencode', kind: 'json', dir: join(home, '.config', 'opencode'), file: join(home, '.config', 'opencode', 'opencode.json'), key: 'mcp', entry: { type: 'local', command: ['npx', '-y', PKG, 'mcp'], enabled: true } },
+    { id: 'opencode', name: 'opencode', kind: 'json', dir: join(home, '.config', 'opencode'), file: join(home, '.config', 'opencode', 'opencode.json'), key: 'mcp', entry: { type: 'local', command: [...NPX, '-y', PKG, 'mcp'], enabled: true } },
   ];
 }
 
-async function registerAgents(only?: Set<string>): Promise<number> {
+/** Add Mobius to the MCP clients here. `upgrade` re-points entries Mobius wrote (any @anuraghq/mobius version) at this one. */
+async function registerAgents(only?: Set<string>, upgrade = false): Promise<number> {
   let failed = 0;
   const { join, dirname } = await import('node:path');
   const { homedir } = await import('node:os');
@@ -279,11 +303,11 @@ async function registerAgents(only?: Set<string>): Promise<number> {
     else if (existsSync(c.dir)) found.push(c);
   }
   if (!found.length) {
-    say('  · No MCP client found. Add this to yours:\n    {"mcpServers": {"mobius": {"command": "npx", "args": ["-y", "@anuraghq/mobius@latest", "mcp"]}}}');
+    say(`  · No MCP client found. Add this to yours:\n    {"mcpServers": {"mobius": {"command": "npx", "args": ["-y", "${PKG}", "mcp"]}}}`);
     return 0;
   }
   // In a terminal, confirm; an agent running init (no terminal) gets every client it found.
-  if (process.stdin.isTTY && !only) {
+  if (process.stdin.isTTY && !only && !upgrade) {
     const { createInterface } = await import('node:readline/promises');
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     say(`  Found: ${found.map(c => c.name).join(', ')}`);
@@ -296,9 +320,10 @@ async function registerAgents(only?: Set<string>): Promise<number> {
       // `claude mcp list` starts every configured server to health-check it (tens of seconds); `get` asks about one.
       if (process.stdout.isTTY) process.stdout.write(`  … ${c.name}: checking`);
       const has = c.get ? (await sh(c.bin, c.get))?.status === 0 : /\bmobius\b/.test((await sh(c.bin, c.list))?.stdout ?? '');
-      const r = has ? null : await sh(c.bin, c.add);
+      if (has && upgrade) await sh(c.bin, c.remove);
+      const r = has && !upgrade ? null : await sh(c.bin, c.add);
       if (process.stdout.isTTY) process.stdout.write('\r\x1b[K');
-      if (has) { okLine(`${c.name}: already has Mobius`); continue; }
+      if (has && !upgrade) { okLine(`${c.name}: already has Mobius`); continue; }
       if (!(r && r.status === 0)) failed++;
       r && r.status === 0 ? okLine(`${c.name}: added`) : badLine(`${c.name}: could not add Mobius`, `${c.bin} ${c.add.map(a => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
       continue;
@@ -309,16 +334,24 @@ async function registerAgents(only?: Set<string>): Promise<number> {
       catch { failed++; badLine(`${c.name}: ${c.file} isn't valid JSON, left untouched`, `Add "mobius": ${JSON.stringify(c.entry)} under "${c.key}" by hand`); continue; }
     }
     const servers = (cfg[c.key] ?? {}) as Record<string, unknown>;
-    if (servers.mobius) { okLine(`${c.name}: already has Mobius`); continue; }
+    const ours = JSON.stringify(servers.mobius ?? '').includes('@anuraghq/mobius');
+    if (servers.mobius && !(upgrade && ours)) { okLine(`${c.name}: ${upgrade ? 'has a custom Mobius entry, left as is' : 'already has Mobius'}`); continue; }
     const had = existsSync(c.file);
     if (had) copyFileSync(c.file, c.file + '.bak-mobius');
     mkdirSync(dirname(c.file), { recursive: true });
     writeFileSync(c.file, JSON.stringify({ ...cfg, [c.key]: { ...servers, mobius: c.entry } }, null, 2) + '\n');
-    okLine(`${c.name}: added${had ? ' (backup: ' + c.file + '.bak-mobius)' : ''}`);
+    okLine(`${c.name}: ${servers.mobius ? `now on ${PKG}` : 'added'}${had ? ' (backup: ' + c.file + '.bak-mobius)' : ''}`);
   }
   return failed;
 }
 
+
+const [nodeMaj = 0, nodeMin = 0] = process.versions.node.split('.').map(Number);
+if ((nodeMaj < 22 || (nodeMaj === 22 && nodeMin < 13)) && !['doctor', 'help', '--help', '-h', 'version', '--version', '-v'].includes(cmd)) {
+  process.stderr.write(`mobius needs Node 22.13 or newer (this is ${process.versions.node}). Install it from https://nodejs.org, then try again.\n`);
+  process.exit(1);
+}
+if ((process.argv.includes('--help') || process.argv.includes('-h'))) { process.stdout.write(HELP); process.exit(0); }
 
 if (cmd === 'mcp') {
   if (process.argv.includes('--bypass')) process.env.MOBIUS_BYPASS = '1';
@@ -431,6 +464,7 @@ if (cmd === 'mcp') {
 } else if (cmd === 'phone') {
   // Approvals on your phone through ntfy: a random topic only your phone subscribes to, then one test approval.
   if (process.argv[3] === 'off') { rmSync(ntfyTopicFile(), { force: true }); say('Phone approvals off: approvals go back to the Mac dialog.'); process.exit(0); }
+  say('Deprecated: ntfy approvals are not signed, so anything that can read ~/.mobius on this computer could answer one. Use `mobius pair` with the Mobius Approve app instead.\n');
   const base = (process.env.MOBIUS_NTFY_URL ?? 'https://ntfy.sh').replace(/\/$/, '');
   const topic = existsSync(ntfyTopicFile()) ? readFileSync(ntfyTopicFile(), 'utf8').trim() : `mobius-${randomBytes(18).toString('base64url')}`;
   writeFileSync(ntfyTopicFile(), topic + '\n', { mode: 0o600 });
@@ -523,12 +557,21 @@ if (cmd === 'mcp') {
   const r = new AuditLog().verify();
   process.stdout.write(r.ok ? `Audit log intact: ${r.rows} entries, chain and signatures verified${r.legacy_unsigned ? ` (${r.legacy_unsigned} older unsigned entries)` : ''}.\n` : `TAMPERED at ${r.broken_at}: ${r.reason} (${r.rows} entries).\n`);
   process.exit(r.ok ? 0 : 1);
+} else if (cmd === 'audit') {
+  process.stderr.write('Usage: mobius audit verify   check the chain and signatures\n       mobius audit export   print every entry as JSON lines\n');
+  process.exit(2);
+} else if (cmd === 'upgrade') {
+  process.stdout.write(`Pointing your agents at Mobius ${version()}\n\n`);
+  const failed = await registerAgents(undefined, true);
+  process.stdout.write(failed ? `\n${failed} client${failed > 1 ? 's' : ''} need a manual step (above).\n` : '\nDone. Restart your agent to use it.\n');
+  process.exit(failed ? 1 : 0);
 } else if (cmd === '--version' || cmd === '-v' || cmd === 'version') {
   process.stdout.write(version() + '\n');
 } else if (cmd === 'doctor') {
   // Checks everything a first run needs and says exactly how to fix what's missing.
   const problems = await checks();
-  process.stdout.write(problems ? `\n${problems} thing${problems > 1 ? 's' : ''} to fix.\n` : '\nAll good. Add Mobius to your agents: npx -y @anuraghq/mobius@latest init\n');
+  if (jsonOut) { process.stdout.write(JSON.stringify({ version: version(), ok: !problems, problems, checks: jsonOut }, null, 2) + '\n'); process.exit(problems ? 1 : 0); }
+  process.stdout.write(problems ? `\n${problems} thing${problems > 1 ? 's' : ''} to fix.\n` : '\nAll good. Add Mobius to your agents: npx -y @anuraghq/mobius init\n');
   process.exit(problems ? 1 : 0);
 } else if (cmd === 'init' || cmd === 'install') {
   // Zero-friction onboarding: check the machine, build the iOS runner if needed, and register Mobius with the agents

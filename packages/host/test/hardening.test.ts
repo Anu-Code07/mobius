@@ -63,9 +63,11 @@ class Recorder implements Approver {
 }
 
 const shop = () => new OpsDevice({ screen: () => [btn('Add to cart', R(0, 100)), field('Search', R(0, 300)), txt('Total ₹349', R(0, 500))] });
+/** A screen with a message box: Enter there may send. (On `shop`, Enter only submits the search box.) */
+const chat = () => new OpsDevice({ screen: () => [btn('Add to cart', R(0, 100)), field('Message', R(0, 300)), txt('Total ₹349', R(0, 500))] });
 
 test('batch_commands validates each step like a direct call (no Enter or bad paths through the side door)', async () => {
-  const d = shop();
+  const d = chat();
   const { call } = await setup(d);
   const r = await call('mobius_batch_commands', { steps: [{ name: 'mobius_press_keys', arguments: { keys: 'enter' } }] });
   assert.equal(r.results[0].ok, false);
@@ -76,7 +78,7 @@ test('batch_commands validates each step like a direct call (no Enter or bad pat
 });
 
 test('press_keys: every spelling of Enter needs approval', async () => {
-  const d = shop();
+  const d = chat();
   const { call } = await setup(d);
   for (const keys of ['keycode_enter', 'KEYCODE_NUMPAD_ENTER', 'keycode_dpad_center', 'ctrl+return']) {
     const r = await call('mobius_press_keys', { keys });
@@ -134,7 +136,7 @@ test('output files stay in the Mobius output folder', async () => {
       assert.equal(r.error?.code, 'POLICY_BLOCKED', output);
     }
     assert.deepEqual(d.ops, []);
-    const ok = await call('mobius_pull_file', { path: '/sdcard/x', output: 'x.bin' });
+    const ok = await call('mobius_pull_file', { path: '/sdcard/x', output: 'x.bin', packageName: 'com.shop' });
     assert.equal(ok.args.output, join(home, 'outputs', 'x.bin'));
     writeFileSync(join(home, 'not-a-flow.json'), '{"steps":[]}');
     assert.equal((await call('mobius_replay_flow', { file: join(home, 'not-a-flow.json') })).error?.code, 'POLICY_BLOCKED', 'reads too');
@@ -207,6 +209,29 @@ test('the driver binary failing to start is an error, not a crash', async () => 
   try {
     await assert.rejects(new MobiusAgentDriver().call('devices'), /could not run|exited/);
   } finally { delete process.env.MOBIUS_DRIVER_BIN; }
+});
+
+// ponytail: the fake driver is a shebang script, which Windows cannot start; covered on Linux and macOS.
+test('a slow driver call fails alone: the driver keeps running, and its stderr shows in the error when it dies', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mobius-fake-driver-'));
+  const bin = join(dir, 'driver');
+  // Answers "fast" at once, never answers "slow", and "die" exits with a message on stderr.
+  writeFileSync(bin, `#!/usr/bin/env node
+require('readline').createInterface({ input: process.stdin }).on('line', l => {
+  const r = JSON.parse(l);
+  if (r.op === 'fast') console.log(JSON.stringify({ id: r.id, ok: true, data: process.pid }));
+  if (r.op === 'die') { console.error('boom: helper crashed'); setTimeout(() => process.exit(3), 50); }
+});`, { mode: 0o755 });
+  process.env.MOBIUS_DRIVER_BIN = bin;
+  const drv = new MobiusAgentDriver();
+  try {
+    const pid = await drv.call('fast', { device: 'B' }); // started
+    const slow = assert.rejects(drv.call('slow', { device: 'A' }, 300), /did not answer within 300 ms/);
+    assert.equal(await drv.call('fast', { device: 'B' }), pid, 'answered while the slow call is pending');
+    await slow;
+    assert.equal(await drv.call('fast', { device: 'B' }), pid, 'same driver process after the timeout');
+    await assert.rejects(drv.call('die'), /exited \(code 3\).*boom: helper crashed/);
+  } finally { delete process.env.MOBIUS_DRIVER_BIN; drv.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a timed-out action keeps the device busy: the next action waits for it', async () => {

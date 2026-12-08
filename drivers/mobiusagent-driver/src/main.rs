@@ -18,7 +18,12 @@
 //! Built only on public Android tooling (adb, uiautomator, input, screencap, am, cmd package). No output-size cap:
 //! a screen tree of any size is read in full.
 
+#[cfg(not(windows))]
 mod ios;
+#[cfg(windows)]
+#[path = "ios_windows.rs"]
+mod ios;
+#[cfg(not(windows))]
 mod webinspector;
 mod report;
 
@@ -30,11 +35,19 @@ use std::collections::HashMap;
 use std::io::BufReader;
 use std::net::TcpStream;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The on-device helper (android-agent/): keeps one UiAutomation connection open so a screen read takes milliseconds.
 const AGENT_DEX: &[u8] = include_bytes!("../android-agent/mobius-agent.dex");
-static AGENTS: Mutex<Option<HashMap<String, BufReader<TcpStream>>>> = Mutex::new(None);
+/// One helper connection per device, each behind its own lock: a slow reply on one phone never blocks another.
+type AgentSlot = Arc<Mutex<Option<BufReader<TcpStream>>>>;
+static AGENTS: Mutex<Option<HashMap<String, AgentSlot>>> = Mutex::new(None);
+
+/// A temp file path unique to this process and call (requests run concurrently, so a pid alone would collide).
+pub(crate) fn tmp_path(name: &str, ext: &str) -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::env::temp_dir().join(format!("mobius-{name}-{}-{}.{ext}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
 
 type R<T> = Result<T, String>;
 
@@ -150,10 +163,15 @@ fn screen_size(dev: &str) -> R<(i64, i64)> {
     pick("Override size").or_else(|| pick("Physical size")).ok_or_else(|| format!("unexpected `wm size` output: {out}"))
 }
 
+/// The user's home folder: HOME on macOS/Linux, USERPROFILE on Windows.
+fn user_home() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default())
+}
+
 /// Small per-device cache on disk (helper port, screen size), so a fresh CLI process skips adb round-trips.
 fn cache_path(dev: &str) -> std::path::PathBuf {
     let home = std::env::var("MOBIUS_HOME").map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".mobius"));
+        .unwrap_or_else(|_| user_home().join(".mobius"));
     home.join("driver").join(format!("{}.json", dev.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '.', "_")))
 }
 fn cache_get(dev: &str) -> Value { std::fs::read(cache_path(dev)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({})) }
@@ -209,7 +227,7 @@ fn agent_conn(dev: &str, fast: bool) -> R<BufReader<TcpStream>> {
     }
     if let Ok(mut c) = connect() { if ping(&mut c) { return Ok(c); } }
     // Not running (or an old one): install this build's helper and start it. Bracket pattern so pkill can't match its own shell.
-    let tmp = std::env::temp_dir().join(format!("mobius-agent-{}.dex", std::process::id()));
+    let tmp = tmp_path("agent", "dex");
     std::fs::write(&tmp, AGENT_DEX).map_err(|e| e.to_string())?;
     adb(&["-s", dev, "push", tmp.to_str().unwrap(), "/data/local/tmp/mobius-agent.dex"])?;
     let _ = std::fs::remove_file(&tmp);
@@ -248,8 +266,8 @@ fn reply_timeout(cmd: &str) -> std::time::Duration {
 /// Retried once on a fresh connection only when the command can't have run (write failed, connection closed with no
 /// reply, old helper); a reply timeout returns OUTCOME_UNKNOWN instead, so a slow gesture is never sent twice.
 fn agent_call(dev: &str, cmd: &str) -> R<Value> {
-    let mut guard = AGENTS.lock().unwrap();
-    let agents = guard.get_or_insert_with(HashMap::new);
+    let slot = AGENTS.lock().unwrap().get_or_insert_with(HashMap::new).entry(dev.to_string()).or_default().clone();
+    let mut slot = slot.lock().unwrap();
     // Err((reason, may_have_run))
     let send = |conn: &mut BufReader<TcpStream>| -> Result<String, (String, bool)> {
         conn.get_mut().set_read_timeout(Some(reply_timeout(cmd))).ok();
@@ -263,13 +281,13 @@ fn agent_call(dev: &str, cmd: &str) -> R<Value> {
         if line.trim().is_empty() || unknown_command(&line) { return Err(("helper missing or outdated".into(), false)); }
         Ok(line)
     };
-    let first = agents.remove(dev).map(Ok).unwrap_or_else(|| agent_conn(dev, true));
+    let first = slot.take().map(Ok).unwrap_or_else(|| agent_conn(dev, true));
     let (conn, line) = match first.map_err(|e| (e, false)).and_then(|mut c| send(&mut c).map(|l| (c, l))) {
         Ok(r) => r,
         Err((e, true)) => return Err(e), // connection dropped with it: its late reply must not answer the next command
         Err(_) => { let mut c = agent_conn(dev, false)?; let l = send(&mut c).map_err(|(e, _)| e)?; (c, l) }
     };
-    agents.insert(dev.to_string(), conn);
+    *slot = Some(conn);
     let v: Value = serde_json::from_str(&line).map_err(|e| format!("helper reply: {e}"))?;
     if let Some(e) = v.get("error") { return Err(format!("helper: {}", e.as_str().unwrap_or("error"))); }
     Ok(v)
@@ -312,15 +330,13 @@ fn agent_dump(dev: &str) -> R<Value> {
 
 static SIZES: Mutex<Option<HashMap<String, (i64, i64)>>> = Mutex::new(None);
 fn physical_size(dev: &str) -> R<(i64, i64)> {
-    let mut g = SIZES.lock().unwrap();
-    let m = g.get_or_insert_with(HashMap::new);
-    if let Some(s) = m.get(dev) { return Ok(*s); }
+    if let Some(s) = SIZES.lock().unwrap().get_or_insert_with(HashMap::new).get(dev) { return Ok(*s); }
     let c = cache_get(dev)["size"].clone();
     let s = match (c[0].as_i64(), c[1].as_i64()) {
         (Some(w), Some(h)) => (w, h),
         _ => { let s = screen_size(dev)?; cache_set(dev, "size", json!([s.0, s.1])); s }
     };
-    m.insert(dev.to_string(), s);
+    SIZES.lock().unwrap().get_or_insert_with(HashMap::new).insert(dev.to_string(), s);
     Ok(s)
 }
 
@@ -469,7 +485,7 @@ fn ocr_bin() -> R<std::path::PathBuf> {
 /// Every piece of text on screen, with boxes in screen coordinates (points on iOS, pixels on Android).
 fn ocr(dev: &str) -> R<Value> {
     let (img, k) = screen_image(dev)?;
-    let tmp = std::env::temp_dir().join(format!("mobius-ocr-{}.png", std::process::id()));
+    let tmp = tmp_path("ocr", "png");
     img.save(&tmp).map_err(|e| e.to_string())?;
     let out = Command::new(ocr_bin()?).arg(&tmp).output().map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
@@ -945,10 +961,19 @@ fn handle(req: &Value) -> R<Value> {
     if op == "boot" {
         if let Some(avd) = req.get("avd").and_then(|v| v.as_str()) {
             if !avd.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') { return Err("invalid AVD name".into()); }
-            let sdk = std::env::var("ANDROID_HOME").unwrap_or_else(|_| format!("{}/Library/Android/sdk", std::env::var("HOME").unwrap_or_default()));
-            use std::os::unix::process::CommandExt;
-            Command::new(format!("{sdk}/emulator/emulator")).args(["-avd", avd, "-no-snapshot-save"]).stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()).process_group(0).spawn().map_err(|e| format!("emulator: {e}"))?;
+            // Android Studio's default SDK folder per OS, unless ANDROID_HOME says otherwise.
+            let sdk = std::env::var("ANDROID_HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| {
+                if cfg!(windows) { std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Android").join("Sdk") }
+                else if cfg!(target_os = "macos") { user_home().join("Library/Android/sdk") } else { user_home().join("Android/Sdk") }
+            });
+            let mut cmd = Command::new(sdk.join("emulator").join(if cfg!(windows) { "emulator.exe" } else { "emulator" }));
+            cmd.args(["-avd", avd, "-no-snapshot-save"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            // Its own process group, so the emulator outlives this driver.
+            #[cfg(unix)]
+            { use std::os::unix::process::CommandExt; cmd.process_group(0); }
+            #[cfg(windows)]
+            { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0000_0200); } // CREATE_NEW_PROCESS_GROUP
+            cmd.spawn().map_err(|e| format!("emulator: {e}"))?;
             return Ok(json!({ "booting": avd }));
         }
         if let Some(sim) = req.get("simulator").and_then(|v| v.as_str()) { return ios::simctl(&["boot", sim]); }
@@ -1540,24 +1565,61 @@ fn main() {
         std::process::exit(ios::wda_host(args.get(1).map(String::as_str).unwrap_or("")));
     }
     if !args.is_empty() { std::process::exit(cli(args)); }
-    let stdin = std::io::stdin();
+    serve();
+}
+
+/// Set in server mode, where a caller is waiting on each request and may give up (one-shot CLI runs wait as long as it takes).
+pub(crate) static SERVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A request that waited this long behind earlier ones on its device is answered "busy" instead of run: the host has
+/// (nearly) given up on it, and a tap must not land a minute after the agent was told it failed.
+const QUEUE_LIMIT: std::time::Duration = std::time::Duration::from_secs(50);
+
+/// Answer one request: one whole JSON line on stdout (the lock keeps concurrent answers from interleaving), matched by id.
+fn reply(req: &Value, r: R<Value>) {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let resp = match r { Ok(data) => json!({ "id": id, "ok": true, "data": data }), Err(e) => json!({ "id": id, "ok": false, "error": e }) };
     let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
+    let _ = writeln!(out, "{resp}");
+    let _ = out.flush();
+}
+
+/// JSON-lines server. Requests run concurrently: each device has one worker that runs its ops in order, one at a time,
+/// so devices never wait on each other. Requests without a device (devices, boot) and the long background ops that only
+/// feed or watch the device (gps_route, watch_crashes) get a thread of their own.
+fn serve() {
+    use std::sync::mpsc;
+    SERVER.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut workers: HashMap<String, mpsc::Sender<(Value, std::time::Instant)>> = HashMap::new();
+    let mut threads: Vec<std::thread::JoinHandle<()>> = vec![];
+    for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() { continue; }
-        let resp = match serde_json::from_str::<Value>(&line) {
-            Ok(req) => {
-                let id = req.get("id").cloned().unwrap_or(Value::Null);
-                match handle(&req) {
-                    Ok(data) => json!({ "id": id, "ok": true, "data": data }),
-                    Err(e) => json!({ "id": id, "ok": false, "error": e }),
-                }
-            }
-            Err(e) => json!({ "id": null, "ok": false, "error": format!("bad request: {e}") }),
+        let req = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => req,
+            Err(e) => { reply(&Value::Null, Err(format!("bad request: {e}"))); continue; }
         };
-        let _ = writeln!(out, "{resp}");
-        let _ = out.flush();
+        let dev = req.get("device").and_then(|v| v.as_str()).map(String::from);
+        let background = matches!(req.get("op").and_then(|v| v.as_str()), Some("gps_route" | "watch_crashes"));
+        threads.retain(|t| !t.is_finished());
+        match dev {
+            Some(dev) if !background => {
+                let tx = workers.entry(dev).or_insert_with(|| {
+                    let (tx, rx) = mpsc::channel::<(Value, std::time::Instant)>();
+                    threads.push(std::thread::spawn(move || for (req, queued) in rx {
+                        if queued.elapsed() > QUEUE_LIMIT {
+                            reply(&req, Err(format!("device busy: an earlier call on this device ran past {} s, so this one was not run; retry", QUEUE_LIMIT.as_secs())));
+                        } else { reply(&req, handle(&req)); }
+                    }));
+                    tx
+                });
+                let _ = tx.send((req, std::time::Instant::now()));
+            }
+            _ => threads.push(std::thread::spawn(move || reply(&req, handle(&req)))),
+        }
     }
+    // stdin closed: finish what was asked before exiting (`echo '{…}' | mobiusagent-driver` must still get its answer).
+    drop(workers);
+    for t in threads { let _ = t.join(); }
 }
 
 #[cfg(test)]
