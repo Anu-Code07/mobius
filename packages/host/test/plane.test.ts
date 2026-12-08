@@ -79,7 +79,7 @@ test('audit: hash chain detects edits; identity and verdict recorded', () => {
   const after = new AuditLog(db, key).verify();
   assert.deepEqual([after.ok, after.broken_at], [false, 'act_2']);
   assert.match(after.reason!, /chain broken/);
-  rmSync(dir, { recursive: true });
+  try { rmSync(dir, { recursive: true }); } catch { /* ponytail: Windows keeps the open SQLite file locked; a temp dir left behind is harmless */ }
 });
 
 test('webhook approver: remote decision, fail closed on errors', async () => {

@@ -89,7 +89,7 @@ test('key rotation: old entries still verify, old sessions die, a retired key ca
     const r = verifyExport(rows.map(x => JSON.stringify(x)).join('\n'), audit.keyring());
     assert.equal(r.ok, false);
     assert.equal(r.broken_at, 'a4');
-  } finally { rmSync(home, { recursive: true }); restoreHome(); }
+  } finally { try { rmSync(home, { recursive: true }); } catch { /* ponytail: Windows keeps the open SQLite file locked; a temp dir left behind is harmless */ } restoreHome(); }
 });
 
 test('open_app waits for a slow cold launch instead of reporting failure (Scapia on iOS, live run)', async () => {
